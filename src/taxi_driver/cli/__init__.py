@@ -101,6 +101,8 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Training {args.algorithm} agent for up to {args.time_limit}s...")
         episode_rewards: list[float] = []
         episode_steps: list[int] = []
+        episode_losses: list[float] = []
+        episode_epsilons: list[float] = []
         start = time.monotonic()
         episodes_done = 0
 
@@ -109,16 +111,19 @@ def main(argv: list[str] | None = None) -> None:
                 result = agent.train(episodes=1)
                 episode_rewards.extend(result.episode_rewards)
                 episode_steps.extend(result.episode_steps)
+                episode_losses.extend(result.episode_losses)
+                episode_epsilons.extend(result.episode_epsilons)
                 episodes_done += 1
 
                 if episodes_done % 1000 == 0:
                     last_100 = episode_rewards[-100:]
                     mean = sum(last_100) / len(last_100)
                     elapsed = time.monotonic() - start
+                    remaining = args.time_limit - elapsed
                     print(
                         f"  Episode {episodes_done} | "
                         f"Mean reward (last 100): {mean:.1f} | "
-                        f"Elapsed: {elapsed:.1f}s"
+                        f"Elapsed: {elapsed:.1f}s | ETA: {remaining:.1f}s"
                     )
         except KeyboardInterrupt:
             print(f"\nTraining interrupted after {episodes_done} episodes.")
@@ -130,6 +135,8 @@ def main(argv: list[str] | None = None) -> None:
             episode_rewards=episode_rewards,
             episode_steps=episode_steps,
             training_time=training_time,
+            episode_losses=episode_losses,
+            episode_epsilons=episode_epsilons,
         )
         collector.record(args.algorithm, "train", train_result)
         print(f"Training completed in {training_time:.1f}s ({episodes_done} episodes)")
@@ -203,6 +210,8 @@ def _train_with_progress(agent, algorithm: str, episodes: int):
 
     all_rewards: list[float] = []
     all_steps: list[int] = []
+    all_losses: list[float] = []
+    all_epsilons: list[float] = []
     start = time.monotonic()
     chunk_size = min(1000, episodes)
     done = 0
@@ -212,16 +221,26 @@ def _train_with_progress(agent, algorithm: str, episodes: int):
         result = agent.train(episodes=batch)
         all_rewards.extend(result.episode_rewards)
         all_steps.extend(result.episode_steps)
+        all_losses.extend(result.episode_losses)
+        all_epsilons.extend(result.episode_epsilons)
         done += batch
 
         if done % 1000 == 0 or done == episodes:
             last_100 = all_rewards[-100:]
             mean = sum(last_100) / len(last_100)
-            print(f"  Episode {done}/{episodes} | Mean reward (last 100): {mean:.1f}")
+            elapsed = time.monotonic() - start
+            eta = elapsed / done * (episodes - done) if done > 0 else 0.0
+            print(
+                f"  Episode {done}/{episodes} | "
+                f"Mean reward (last 100): {mean:.1f} | "
+                f"Elapsed: {elapsed:.1f}s | ETA: {eta:.1f}s"
+            )
 
     training_time = time.monotonic() - start
     return TrainResult(
         episode_rewards=all_rewards,
         episode_steps=all_steps,
         training_time=training_time,
+        episode_losses=all_losses,
+        episode_epsilons=all_epsilons,
     )

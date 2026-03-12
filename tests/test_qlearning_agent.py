@@ -73,3 +73,13 @@ def test_q_table_nonzero_after_training():
 
     assert np.any(agent.q_table != 0)
     env.close()
+
+
+def test_train_returns_episode_epsilons():
+    env = create_env(seed=42)
+    agent = BaseAgent.get_agent_class("qlearning")(env, AgentConfig(seed=42))
+    result = agent.train(episodes=5)
+
+    assert len(result.episode_epsilons) == 5
+    assert result.episode_epsilons[0] >= result.episode_epsilons[-1]
+    env.close()
