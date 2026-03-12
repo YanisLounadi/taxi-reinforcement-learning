@@ -114,7 +114,6 @@ def main(argv: list[str] | None = None) -> None:
             desc=f"Training {args.algorithm} ({args.time_limit:.0f}s)",
             unit="ep",
             dynamic_ncols=True,
-            file=sys.stdout,
         )
         try:
             while time.monotonic() - start < args.time_limit:
@@ -229,7 +228,6 @@ def _train_with_progress(agent, algorithm: str, episodes: int):
         desc=f"Training {algorithm}",
         unit="ep",
         dynamic_ncols=True,
-        file=sys.stdout,
     )
 
     def on_episode(m: EpisodeMetrics) -> None:
