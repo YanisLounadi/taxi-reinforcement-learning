@@ -16,7 +16,11 @@ from taxi_driver.core.metrics import EpisodeRecord, TestResult, TrainResult
 from taxi_driver.core.serialization import load_model, save_model
 
 
-def _select_device() -> torch.device:
+def _select_device(state_size: int, hidden_sizes: list[int]) -> torch.device:
+    # Small networks are faster on CPU due to MPS/CUDA transfer overhead.
+    total_params = state_size * hidden_sizes[0] if hidden_sizes else 0
+    if total_params < 100_000:
+        return torch.device("cpu")
     if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
         return torch.device("mps")
     if torch.cuda.is_available():
@@ -88,7 +92,7 @@ class DQNAgent(BaseAgent, name="dqn"):
         self._rng = np.random.default_rng(config.seed)
         torch.manual_seed(config.seed)
 
-        self.device = _select_device()
+        self.device = _select_device(self.STATE_SIZE, self.hidden_sizes)
 
         self.policy_net = _QNetwork(
             self.STATE_SIZE, self.ACTION_SIZE, self.hidden_sizes
@@ -118,6 +122,12 @@ class DQNAgent(BaseAgent, name="dqn"):
             return int(self._rng.integers(0, self.ACTION_SIZE))
         return self.get_action(state)
 
+    def _encode_batch(self, states: tuple[int, ...]) -> torch.Tensor:
+        indices = torch.tensor(states, dtype=torch.long, device=self.device)
+        batch = torch.zeros(len(states), self.STATE_SIZE, device=self.device)
+        batch.scatter_(1, indices.unsqueeze(1), 1.0)
+        return batch
+
     def _optimize(self) -> float | None:
         if len(self.replay_buffer) < self.batch_size:
             return None
@@ -125,12 +135,12 @@ class DQNAgent(BaseAgent, name="dqn"):
         batch = self.replay_buffer.sample(self.batch_size, self._rng)
         states, actions, rewards, next_states, terminateds = zip(*batch)
 
-        state_batch = torch.stack([self._encode_state(s) for s in states])
+        state_batch = self._encode_batch(states)
         action_batch = torch.tensor(
             actions, dtype=torch.long, device=self.device
         ).unsqueeze(1)
         reward_batch = torch.tensor(rewards, dtype=torch.float32, device=self.device)
-        next_state_batch = torch.stack([self._encode_state(s) for s in next_states])
+        next_state_batch = self._encode_batch(next_states)
         terminated_batch = torch.tensor(
             terminateds, dtype=torch.float32, device=self.device
         )
