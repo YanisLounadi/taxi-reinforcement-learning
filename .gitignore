@@ -1,0 +1,10 @@
+.venv/
+models/
+__pycache__/
+*.pyc
+.ruff_cache/
+*.egg-info/
+plots/
+.DS_Store
+*.tmp
+*.swp
