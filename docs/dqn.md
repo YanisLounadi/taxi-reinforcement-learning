@@ -26,9 +26,9 @@ Comme pour les méthodes tabulaires, l'agent explore avec une probabilité epsil
 
 ## Améliorations implémentées
 
-### Accélération matérielle
+### Sélection automatique du device
 
-L'entraînement utilise automatiquement le meilleur accélérateur disponible (GPU Apple Silicon via MPS, GPU NVIDIA via CUDA, ou CPU en dernier recours). Cela accélère significativement les calculs matriciels du réseau de neurones.
+L'entraînement choisit automatiquement le device le plus adapté à la taille du réseau. Pour les petits réseaux (comme celui utilisé sur Taxi-v3 avec 500 états), le CPU est privilégié car le coût de transfert des données vers un GPU (MPS ou CUDA) dépasse largement le gain de calcul. Pour des réseaux plus grands, le GPU est utilisé automatiquement lorsqu'il est disponible.
 
 ### Fréquence d'optimisation
 
