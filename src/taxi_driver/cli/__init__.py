@@ -213,7 +213,8 @@ def _train_with_progress(agent, algorithm: str, episodes: int):
     all_losses: list[float] = []
     all_epsilons: list[float] = []
     start = time.monotonic()
-    chunk_size = min(1000, episodes)
+    chunk_size = min(100, episodes)
+    report_every = max(chunk_size, 100)
     done = 0
 
     while done < episodes:
@@ -225,7 +226,7 @@ def _train_with_progress(agent, algorithm: str, episodes: int):
         all_epsilons.extend(result.episode_epsilons)
         done += batch
 
-        if done % 1000 == 0 or done == episodes:
+        if done % report_every == 0 or done == episodes:
             last_100 = all_rewards[-100:]
             mean = sum(last_100) / len(last_100)
             elapsed = time.monotonic() - start
