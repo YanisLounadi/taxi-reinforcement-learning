@@ -98,14 +98,24 @@ def main(argv: list[str] | None = None) -> None:
         print("Model loaded successfully.")
     elif args.mode == "time-limited":
         # Time-limited training
-        print(f"Training {args.algorithm} agent for up to {args.time_limit}s...")
+        from collections import deque
+
+        from tqdm import tqdm
+
         episode_rewards: list[float] = []
         episode_steps: list[int] = []
         episode_losses: list[float] = []
         episode_epsilons: list[float] = []
+        recent_rewards: deque[float] = deque(maxlen=100)
         start = time.monotonic()
         episodes_done = 0
 
+        bar = tqdm(
+            desc=f"Training {args.algorithm} ({args.time_limit:.0f}s)",
+            unit="ep",
+            dynamic_ncols=True,
+            file=sys.stdout,
+        )
         try:
             while time.monotonic() - start < args.time_limit:
                 result = agent.train(episodes=1)
@@ -115,18 +125,18 @@ def main(argv: list[str] | None = None) -> None:
                 episode_epsilons.extend(result.episode_epsilons)
                 episodes_done += 1
 
-                if episodes_done % 1000 == 0:
-                    last_100 = episode_rewards[-100:]
-                    mean = sum(last_100) / len(last_100)
-                    elapsed = time.monotonic() - start
-                    remaining = args.time_limit - elapsed
-                    print(
-                        f"  Episode {episodes_done} | "
-                        f"Mean reward (last 100): {mean:.1f} | "
-                        f"Elapsed: {elapsed:.1f}s | ETA: {remaining:.1f}s"
-                    )
+                recent_rewards.append(result.episode_rewards[0])
+                remaining = args.time_limit - (time.monotonic() - start)
+                postfix = {
+                    "reward": f"{sum(recent_rewards) / len(recent_rewards):.1f}",
+                    "left": f"{remaining:.0f}s",
+                }
+                bar.set_postfix(postfix, refresh=False)
+                bar.update(1)
         except KeyboardInterrupt:
-            print(f"\nTraining interrupted after {episodes_done} episodes.")
+            pass
+        finally:
+            bar.close()
 
         training_time = time.monotonic() - start
         from taxi_driver.core.metrics import TrainResult
@@ -205,43 +215,35 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def _train_with_progress(agent, algorithm: str, episodes: int):
-    """Train with progress reporting every 1000 episodes."""
-    from taxi_driver.core.metrics import TrainResult
+    """Train with a live tqdm progress bar (single-line, instant updates)."""
+    from collections import deque
 
-    all_rewards: list[float] = []
-    all_steps: list[int] = []
-    all_losses: list[float] = []
-    all_epsilons: list[float] = []
-    start = time.monotonic()
-    chunk_size = min(100, episodes)
-    report_every = max(chunk_size, 100)
-    done = 0
+    from tqdm import tqdm
 
-    while done < episodes:
-        batch = min(chunk_size, episodes - done)
-        result = agent.train(episodes=batch)
-        all_rewards.extend(result.episode_rewards)
-        all_steps.extend(result.episode_steps)
-        all_losses.extend(result.episode_losses)
-        all_epsilons.extend(result.episode_epsilons)
-        done += batch
+    from taxi_driver.core.callbacks import EpisodeMetrics
 
-        if done % report_every == 0 or done == episodes:
-            last_100 = all_rewards[-100:]
-            mean = sum(last_100) / len(last_100)
-            elapsed = time.monotonic() - start
-            eta = elapsed / done * (episodes - done) if done > 0 else 0.0
-            print(
-                f"  Episode {done}/{episodes} | "
-                f"Mean reward (last 100): {mean:.1f} | "
-                f"Elapsed: {elapsed:.1f}s | ETA: {eta:.1f}s"
-            )
+    recent_rewards: deque[float] = deque(maxlen=100)
 
-    training_time = time.monotonic() - start
-    return TrainResult(
-        episode_rewards=all_rewards,
-        episode_steps=all_steps,
-        training_time=training_time,
-        episode_losses=all_losses,
-        episode_epsilons=all_epsilons,
+    bar = tqdm(
+        total=episodes,
+        desc=f"Training {algorithm}",
+        unit="ep",
+        dynamic_ncols=True,
+        file=sys.stdout,
     )
+
+    def on_episode(m: EpisodeMetrics) -> None:
+        recent_rewards.append(m.reward)
+        mean = sum(recent_rewards) / len(recent_rewards)
+        postfix: dict[str, str] = {
+            "reward": f"{mean:.1f}",
+            "ε": f"{m.epsilon:.3f}",
+        }
+        if m.loss is not None:
+            postfix["loss"] = f"{m.loss:.4f}"
+        bar.set_postfix(postfix, refresh=False)
+        bar.update(1)
+
+    result = agent.train(episodes=episodes, on_episode=on_episode)
+    bar.close()
+    return result

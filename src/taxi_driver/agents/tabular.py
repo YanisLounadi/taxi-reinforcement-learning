@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from taxi_driver.agents.base import BaseAgent
+from taxi_driver.core.callbacks import EpisodeMetrics, OnEpisodeCallback
 from taxi_driver.core.config import AgentConfig
 from taxi_driver.core.metrics import EpisodeRecord, TestResult, TrainResult
 from taxi_driver.core.serialization import load_model, save_model
@@ -46,13 +47,15 @@ class TabularAgent(BaseAgent):
         **kwargs,
     ) -> None: ...
 
-    def train(self, episodes: int) -> TrainResult:
+    def train(
+        self, episodes: int, on_episode: OnEpisodeCallback | None = None
+    ) -> TrainResult:
         episode_rewards: list[float] = []
         episode_steps: list[int] = []
         episode_epsilons: list[float] = []
         start = time.monotonic()
 
-        for _ in range(episodes):
+        for ep in range(episodes):
             state, _ = self.env.reset()
             action = self._epsilon_greedy_action(state)
             total_reward = 0.0
@@ -80,6 +83,17 @@ class TabularAgent(BaseAgent):
             episode_rewards.append(total_reward)
             episode_steps.append(steps)
             self.epsilon = max(self.epsilon_min, self.epsilon * self.epsilon_decay)
+
+            if on_episode is not None:
+                on_episode(
+                    EpisodeMetrics(
+                        episode=ep + 1,
+                        reward=total_reward,
+                        steps=steps,
+                        epsilon=self.epsilon,
+                        loss=None,
+                    )
+                )
 
         self._episodes_trained += episodes
         training_time = time.monotonic() - start

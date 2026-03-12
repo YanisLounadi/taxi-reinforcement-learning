@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.optim as optim
 
 from taxi_driver.agents.base import BaseAgent
+from taxi_driver.core.callbacks import EpisodeMetrics, OnEpisodeCallback
 from taxi_driver.core.config import AgentConfig
 from taxi_driver.core.metrics import EpisodeRecord, TestResult, TrainResult
 from taxi_driver.core.serialization import load_model, save_model
@@ -161,7 +162,9 @@ class DQNAgent(BaseAgent, name="dqn"):
 
         return loss.item()
 
-    def train(self, episodes: int) -> TrainResult:
+    def train(
+        self, episodes: int, on_episode: OnEpisodeCallback | None = None
+    ) -> TrainResult:
         episode_rewards: list[float] = []
         episode_steps: list[int] = []
         episode_losses: list[float] = []
@@ -197,11 +200,23 @@ class DQNAgent(BaseAgent, name="dqn"):
 
             episode_rewards.append(total_reward)
             episode_steps.append(steps)
-            episode_losses.append(sum(ep_losses) / len(ep_losses) if ep_losses else 0.0)
+            ep_mean_loss = sum(ep_losses) / len(ep_losses) if ep_losses else 0.0
+            episode_losses.append(ep_mean_loss)
             self.epsilon = max(self.epsilon_min, self.epsilon * self.epsilon_decay)
 
             if (ep + 1) % self.target_update_freq == 0:
                 self.target_net.load_state_dict(self.policy_net.state_dict())
+
+            if on_episode is not None:
+                on_episode(
+                    EpisodeMetrics(
+                        episode=ep + 1,
+                        reward=total_reward,
+                        steps=steps,
+                        epsilon=self.epsilon,
+                        loss=ep_mean_loss,
+                    )
+                )
 
         self._episodes_trained += episodes
         training_time = time.monotonic() - start
