@@ -14,7 +14,46 @@ from taxi_driver.core.plotting import plot_training_progress
 from taxi_driver.env.wrapper import create_env
 
 
+def _is_benchmark(argv: list[str] | None) -> bool:
+    """Check if the first positional argument is 'benchmark'."""
+    args = argv if argv is not None else sys.argv[1:]
+    return len(args) > 0 and args[0] == "benchmark"
+
+
+def _parse_benchmark_args(argv: list[str] | None = None) -> argparse.Namespace:
+    args = argv if argv is not None else sys.argv[1:]
+    # Strip leading "benchmark" token
+    if args and args[0] == "benchmark":
+        args = args[1:]
+
+    parser = argparse.ArgumentParser(
+        prog="taxi-driver benchmark",
+        description="Run comparative benchmark of all RL agents on Taxi-v3",
+    )
+    parser.add_argument(
+        "--agents", nargs="+", default=None, help="Agents to benchmark (default: all)"
+    )
+    parser.add_argument(
+        "--seeds", nargs="+", type=int, default=None, help="Seeds to use"
+    )
+    parser.add_argument(
+        "--train-episodes", type=int, default=None, help="Training episodes per run"
+    )
+    parser.add_argument(
+        "--test-episodes", type=int, default=None, help="Test episodes per run"
+    )
+    parser.add_argument(
+        "--output-dir", type=Path, default=None, help="Output directory"
+    )
+    ns = parser.parse_args(args)
+    ns.command = "benchmark"
+    return ns
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    if _is_benchmark(argv):
+        return _parse_benchmark_args(argv)
+
     parser = argparse.ArgumentParser(
         prog="taxi-driver",
         description="Train and test RL agents on Taxi-v3",
@@ -63,6 +102,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Path to a saved model to load (skips training)",
     )
     args = parser.parse_args(argv)
+    args.command = "run"
 
     # Input validation
     if args.train_episodes <= 0:
@@ -78,6 +118,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+
+    if args.command == "benchmark":
+        from taxi_driver.benchmark import main as benchmark_main
+
+        # Forward only the args that were explicitly set
+        bm_argv: list[str] = []
+        if args.agents is not None:
+            bm_argv += ["--agents"] + args.agents
+        if args.seeds is not None:
+            bm_argv += ["--seeds"] + [str(s) for s in args.seeds]
+        if args.train_episodes is not None:
+            bm_argv += ["--train-episodes", str(args.train_episodes)]
+        if args.test_episodes is not None:
+            bm_argv += ["--test-episodes", str(args.test_episodes)]
+        if args.output_dir is not None:
+            bm_argv += ["--output-dir", str(args.output_dir)]
+        benchmark_main(bm_argv)
+        return
 
     agent_cls = BaseAgent.get_agent_class(args.algorithm)
     config = AgentConfig(seed=args.seed)

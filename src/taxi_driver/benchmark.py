@@ -1,0 +1,413 @@
+"""Benchmark comparing Random / SARSA / Q-Learning / DQN on Taxi-v3.
+
+Trains and tests each agent across multiple seeds, aggregates statistics,
+and generates comparative plots + a JSON results file.
+
+Usage:
+    python -m taxi_driver.benchmark
+    python -m taxi_driver.benchmark --seeds 42 123 --agents sarsa qlearning
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing
+import os
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
+import numpy as np
+from tqdm import tqdm
+
+from taxi_driver.core.metrics import TestResult, TrainResult
+from taxi_driver.core.plotting import (
+    plot_benchmark_comparison,
+    plot_convergence_comparison,
+    plot_training_progress,
+)
+
+DEFAULT_AGENTS = ["random", "sarsa", "qlearning", "dqn"]
+DEFAULT_SEEDS = [42, 123, 456, 789, 1337]
+DEFAULT_TRAIN_EPISODES = 10_000
+DEFAULT_TEST_EPISODES = 100
+
+
+# ── result containers ────────────────────────────────────────────────────────
+
+
+def _seed_result_dict(train: TrainResult, test: TestResult) -> dict:
+    return {
+        "train": {
+            "mean_reward": train.mean_reward,
+            "mean_steps": train.mean_steps,
+            "success_rate": train.success_rate,
+            "training_time": train.training_time,
+            "episode_rewards": train.episode_rewards,
+            "episode_steps": train.episode_steps,
+            "episode_losses": train.episode_losses,
+            "episode_epsilons": train.episode_epsilons,
+        },
+        "test": {
+            "mean_reward": test.mean_reward,
+            "mean_steps": test.mean_steps,
+            "success_rate": test.success_rate,
+        },
+    }
+
+
+# ── worker function (top-level for pickling) ────────────────────────────────
+
+
+def _run_single_seed(
+    agent_name: str,
+    seed: int,
+    train_episodes: int,
+    test_episodes: int,
+    models_dir: Path,
+) -> tuple[int, dict, TrainResult]:
+    """Train and test a single agent+seed combination in a worker process."""
+    import taxi_driver.agents  # noqa: F401 — populate registry
+    from taxi_driver.agents.base import BaseAgent
+    from taxi_driver.core.config import AgentConfig
+    from taxi_driver.env.wrapper import create_env
+
+    env = create_env(seed=seed)
+    config = AgentConfig(seed=seed)
+    agent = BaseAgent.get_agent_class(agent_name)(env, config)
+    train_result = agent.train(episodes=train_episodes)
+    test_result = agent.test(episodes=test_episodes)
+    agent.save(models_dir / f"{agent_name}_seed{seed}.npz")
+    env.close()
+    return seed, _seed_result_dict(train_result, test_result), train_result
+
+
+# ── core benchmark loop ─────────────────────────────────────────────────────
+
+
+def run_benchmark(
+    agents: list[str],
+    seeds: list[int],
+    train_episodes: int,
+    test_episodes: int,
+    output_dir: Path,
+) -> dict:
+    """Run the full benchmark and return the raw results dict."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    models_dir = output_dir / "models"
+    models_dir.mkdir(exist_ok=True)
+
+    results: dict[str, dict[int, dict]] = {}
+    train_results: dict[str, dict[int, TrainResult]] = {}
+
+    max_workers = min(len(seeds), os.cpu_count() or 1)
+    ctx = multiprocessing.get_context("spawn")
+
+    for agent_name in agents:
+        results[agent_name] = {}
+        train_results[agent_name] = {}
+
+        print(f"\n▸ {agent_name}")
+        start = time.monotonic()
+
+        with ProcessPoolExecutor(max_workers=max_workers, mp_context=ctx) as executor:
+            futures = {
+                executor.submit(
+                    _run_single_seed,
+                    agent_name,
+                    seed,
+                    train_episodes,
+                    test_episodes,
+                    models_dir,
+                ): seed
+                for seed in seeds
+            }
+            bar = tqdm(total=len(seeds), desc="  Seeds", unit="seed")
+            for future in as_completed(futures):
+                seed, result_dict, train_result = future.result()
+                results[agent_name][seed] = result_dict
+                train_results[agent_name][seed] = train_result
+                bar.update(1)
+            bar.close()
+
+        elapsed = time.monotonic() - start
+
+        # Per-agent summary line
+        test_rewards = [d["test"]["mean_reward"] for d in results[agent_name].values()]
+        test_steps = [d["test"]["mean_steps"] for d in results[agent_name].values()]
+        test_success = [d["test"]["success_rate"] for d in results[agent_name].values()]
+        print(
+            f"  reward={np.mean(test_rewards):.2f} ± {np.std(test_rewards):.1f}"
+            f" | steps={np.mean(test_steps):.1f} ± {np.std(test_steps):.1f}"
+            f" | success={np.mean(test_success) * 100:.1f}%"
+            f" ± {np.std(test_success) * 100:.1f}"
+            f"  [{elapsed:.1f}s]"
+        )
+
+    # ── aggregate ────────────────────────────────────────────────────────
+    summary = _aggregate(results, agents)
+
+    # ── print table ──────────────────────────────────────────────────────
+    _print_table(summary, agents)
+
+    # ── save raw JSON ────────────────────────────────────────────────────
+    _save_json(results, summary, output_dir / "benchmark_results.json")
+
+    # ── generate plots ───────────────────────────────────────────────────
+    _generate_plots(results, train_results, summary, agents, seeds, output_dir)
+
+    return results
+
+
+# ── aggregation ──────────────────────────────────────────────────────────────
+
+
+def _aggregate(
+    results: dict[str, dict[int, dict]], agents: list[str]
+) -> dict[str, dict[str, tuple[float, float]]]:
+    """Return {agent: {metric: (mean, std)}} across seeds."""
+    summary: dict[str, dict[str, tuple[float, float]]] = {}
+    for agent_name in agents:
+        seeds_data = results[agent_name]
+        rewards = [d["test"]["mean_reward"] for d in seeds_data.values()]
+        steps = [d["test"]["mean_steps"] for d in seeds_data.values()]
+        success = [d["test"]["success_rate"] for d in seeds_data.values()]
+        train_time = [d["train"]["training_time"] for d in seeds_data.values()]
+        summary[agent_name] = {
+            "mean_reward": (float(np.mean(rewards)), float(np.std(rewards))),
+            "mean_steps": (float(np.mean(steps)), float(np.std(steps))),
+            "success_rate": (float(np.mean(success)), float(np.std(success))),
+            "training_time": (float(np.mean(train_time)), float(np.std(train_time))),
+        }
+    return summary
+
+
+# ── table output ─────────────────────────────────────────────────────────────
+
+
+def _print_table(
+    summary: dict[str, dict[str, tuple[float, float]]], agents: list[str]
+) -> None:
+    header = (
+        f"{'Agent':<14} {'Mean Reward':>14} {'Mean Steps':>14} "
+        f"{'Success Rate':>14} {'Training Time':>15}"
+    )
+    sep = "─" * len(header)
+    print(f"\n{sep}")
+    print(header)
+    print(sep)
+    for agent_name in agents:
+        s = summary[agent_name]
+        rw_m, rw_s = s["mean_reward"]
+        st_m, st_s = s["mean_steps"]
+        sr_m, sr_s = s["success_rate"]
+        tt_m, tt_s = s["training_time"]
+        print(
+            f"{agent_name:<14} "
+            f"{rw_m:>7.1f} ± {rw_s:<5.1f} "
+            f"{st_m:>7.1f} ± {st_s:<5.1f} "
+            f"{sr_m * 100:>6.1f}% ± {sr_s * 100:<4.1f} "
+            f"{tt_m:>7.1f}s ± {tt_s:<4.1f}"
+        )
+    print(sep)
+
+
+# ── JSON serialization ──────────────────────────────────────────────────────
+
+
+def _save_json(
+    results: dict[str, dict[int, dict]],
+    summary: dict[str, dict[str, tuple[float, float]]],
+    path: Path,
+) -> None:
+    # Convert int keys to str for JSON
+    serializable: dict = {
+        "per_seed": {
+            agent: {
+                str(seed): {
+                    "test": run["test"],
+                    "train": {
+                        k: v
+                        for k, v in run["train"].items()
+                        if k
+                        not in (
+                            "episode_rewards",
+                            "episode_steps",
+                            "episode_losses",
+                            "episode_epsilons",
+                        )
+                    },
+                }
+                for seed, run in seeds.items()
+            }
+            for agent, seeds in results.items()
+        },
+        "summary": {
+            agent: {
+                metric: {"mean": vals[0], "std": vals[1]}
+                for metric, vals in metrics.items()
+            }
+            for agent, metrics in summary.items()
+        },
+    }
+    path.write_text(json.dumps(serializable, indent=2))
+    print(f"\nResults saved to {path}")
+
+
+# ── plots ────────────────────────────────────────────────────────────────────
+
+
+def _generate_plots(
+    results: dict[str, dict[int, dict]],
+    train_results: dict[str, dict[int, TrainResult]],
+    summary: dict[str, dict[str, tuple[float, float]]],
+    agents: list[str],
+    seeds: list[int],
+    output_dir: Path,
+) -> None:
+    plots_dir = output_dir / "plots"
+    plots_dir.mkdir(exist_ok=True)
+
+    # 1. Convergence comparison (multi-seed ribbon)
+    convergence_data: dict[str, list[list[float]]] = {}
+    for agent_name in agents:
+        convergence_data[agent_name] = [
+            train_results[agent_name][seed].episode_rewards for seed in seeds
+        ]
+    conv_path = plots_dir / "benchmark_convergence.png"
+    plot_convergence_comparison(convergence_data, conv_path)
+    print(f"Convergence plot saved to {conv_path}")
+
+    # 2. Bar chart comparison (with error bars)
+    metrics_table: dict[str, dict[str, float]] = {}
+    metrics_errors: dict[str, dict[str, float]] = {}
+    for agent_name in agents:
+        s = summary[agent_name]
+        metrics_table[agent_name] = {k: v[0] for k, v in s.items()}
+        metrics_errors[agent_name] = {k: v[1] for k, v in s.items()}
+    plot_benchmark_comparison(
+        metrics_table,
+        plots_dir / "benchmark_comparison.png",
+        errors=metrics_errors,
+    )
+    print(f"Comparison plot saved to {plots_dir / 'benchmark_comparison.png'}")
+
+    # 3. Epsilon overlay
+    epsilon_data: dict[str, list[list[float]]] = {}
+    for agent_name in agents:
+        eps_lists = [
+            train_results[agent_name][seed].episode_epsilons
+            for seed in seeds
+            if train_results[agent_name][seed].episode_epsilons
+        ]
+        if eps_lists:
+            epsilon_data[agent_name] = eps_lists
+    if epsilon_data:
+        _plot_epsilon_comparison(epsilon_data, plots_dir / "benchmark_epsilon.png")
+        print(f"Epsilon plot saved to {plots_dir / 'benchmark_epsilon.png'}")
+
+    # 4. Individual training progress plots (first seed only)
+    for agent_name in agents:
+        first_seed = seeds[0]
+        tr = train_results[agent_name][first_seed]
+        plot_training_progress(tr, agent_name, plots_dir / f"{agent_name}_training.png")
+
+
+def _plot_epsilon_comparison(
+    epsilon_data: dict[str, list[list[float]]], output_path: Path
+) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    COLORS = {
+        "random": "#999999",
+        "sarsa": "#e67e22",
+        "qlearning": "#2980b9",
+        "dqn": "#8e44ad",
+    }
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+    for agent_name, runs in epsilon_data.items():
+        color = COLORS.get(agent_name, None)
+        min_len = min(len(r) for r in runs)
+        arr = np.array([r[:min_len] for r in runs])
+        mean = arr.mean(axis=0)
+        std = arr.std(axis=0)
+        episodes = np.arange(1, min_len + 1)
+        ax.plot(episodes, mean, label=agent_name, color=color, linewidth=2)
+        ax.fill_between(episodes, mean - std, mean + std, alpha=0.15, color=color)
+
+    ax.set_xlabel("Episode")
+    ax.set_ylabel("Epsilon")
+    ax.set_title("Epsilon Decay Comparison")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="taxi-driver benchmark",
+        description="Run comparative benchmark of RL agents on Taxi-v3",
+    )
+    parser.add_argument(
+        "--agents",
+        nargs="+",
+        default=DEFAULT_AGENTS,
+        choices=DEFAULT_AGENTS,
+        help=f"Agents to benchmark (default: {DEFAULT_AGENTS})",
+    )
+    parser.add_argument(
+        "--seeds",
+        nargs="+",
+        type=int,
+        default=DEFAULT_SEEDS,
+        help=f"Seeds to use (default: {DEFAULT_SEEDS})",
+    )
+    parser.add_argument(
+        "--train-episodes",
+        type=int,
+        default=DEFAULT_TRAIN_EPISODES,
+        help=f"Training episodes per run (default: {DEFAULT_TRAIN_EPISODES})",
+    )
+    parser.add_argument(
+        "--test-episodes",
+        type=int,
+        default=DEFAULT_TEST_EPISODES,
+        help=f"Test episodes per run (default: {DEFAULT_TEST_EPISODES})",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("benchmark_output"),
+        help="Output directory (default: benchmark_output/)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    print(
+        f"Benchmark: {len(args.agents)} agents x {len(args.seeds)} seeds"
+        f" x {args.train_episodes} episodes"
+    )
+
+    run_benchmark(
+        agents=args.agents,
+        seeds=args.seeds,
+        train_episodes=args.train_episodes,
+        test_episodes=args.test_episodes,
+        output_dir=args.output_dir,
+    )
+
+
+if __name__ == "__main__":
+    main()
