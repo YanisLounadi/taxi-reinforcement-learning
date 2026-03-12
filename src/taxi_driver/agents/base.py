@@ -5,6 +5,7 @@ from pathlib import Path
 
 import gymnasium as gym
 
+from taxi_driver.core.callbacks import OnEpisodeCallback
 from taxi_driver.core.config import AgentConfig
 from taxi_driver.core.metrics import TestResult, TrainResult
 
@@ -34,7 +35,9 @@ class BaseAgent(ABC):
         self.seed = config.seed
 
     @abstractmethod
-    def train(self, episodes: int) -> TrainResult: ...
+    def train(
+        self, episodes: int, on_episode: OnEpisodeCallback | None = None
+    ) -> TrainResult: ...
 
     @abstractmethod
     def test(self, episodes: int) -> TestResult: ...
