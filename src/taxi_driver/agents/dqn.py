@@ -16,6 +16,14 @@ from taxi_driver.core.metrics import EpisodeRecord, TestResult, TrainResult
 from taxi_driver.core.serialization import load_model, save_model
 
 
+def _select_device() -> torch.device:
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return torch.device("mps")
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
+
 class _QNetwork(nn.Module):
     def __init__(self, state_size: int, action_size: int, hidden_sizes: list[int]):
         super().__init__()
@@ -74,16 +82,20 @@ class DQNAgent(BaseAgent, name="dqn"):
         self.replay_buffer_size = hp.get("replay_buffer_size", 10000)
         self.target_update_freq = hp.get("target_update_freq", 100)
         self.hidden_sizes: list[int] = hp.get("hidden_sizes", [64, 64])
+        self.optimize_freq: int = hp.get("optimize_freq", 4)
+        self.max_grad_norm: float = hp.get("max_grad_norm", 1.0)
 
         self._rng = np.random.default_rng(config.seed)
         torch.manual_seed(config.seed)
 
+        self.device = _select_device()
+
         self.policy_net = _QNetwork(
             self.STATE_SIZE, self.ACTION_SIZE, self.hidden_sizes
-        )
+        ).to(self.device)
         self.target_net = _QNetwork(
             self.STATE_SIZE, self.ACTION_SIZE, self.hidden_sizes
-        )
+        ).to(self.device)
         self.target_net.load_state_dict(self.policy_net.state_dict())
         self.target_net.eval()
 
@@ -92,7 +104,7 @@ class DQNAgent(BaseAgent, name="dqn"):
         self._episodes_trained = 0
 
     def _encode_state(self, state: int) -> torch.Tensor:
-        one_hot = torch.zeros(self.STATE_SIZE)
+        one_hot = torch.zeros(self.STATE_SIZE, device=self.device)
         one_hot[state] = 1.0
         return one_hot
 
@@ -106,18 +118,22 @@ class DQNAgent(BaseAgent, name="dqn"):
             return int(self._rng.integers(0, self.ACTION_SIZE))
         return self.get_action(state)
 
-    def _optimize(self) -> None:
+    def _optimize(self) -> float | None:
         if len(self.replay_buffer) < self.batch_size:
-            return
+            return None
 
         batch = self.replay_buffer.sample(self.batch_size, self._rng)
         states, actions, rewards, next_states, terminateds = zip(*batch)
 
         state_batch = torch.stack([self._encode_state(s) for s in states])
-        action_batch = torch.tensor(actions, dtype=torch.long).unsqueeze(1)
-        reward_batch = torch.tensor(rewards, dtype=torch.float32)
+        action_batch = torch.tensor(
+            actions, dtype=torch.long, device=self.device
+        ).unsqueeze(1)
+        reward_batch = torch.tensor(rewards, dtype=torch.float32, device=self.device)
         next_state_batch = torch.stack([self._encode_state(s) for s in next_states])
-        terminated_batch = torch.tensor(terminateds, dtype=torch.float32)
+        terminated_batch = torch.tensor(
+            terminateds, dtype=torch.float32, device=self.device
+        )
 
         q_values = self.policy_net(state_batch).gather(1, action_batch).squeeze(1)
 
@@ -130,18 +146,27 @@ class DQNAgent(BaseAgent, name="dqn"):
         loss = nn.functional.mse_loss(q_values, td_targets)
         self.optimizer.zero_grad()
         loss.backward()
+        nn.utils.clip_grad_norm_(self.policy_net.parameters(), self.max_grad_norm)
         self.optimizer.step()
+
+        return loss.item()
 
     def train(self, episodes: int) -> TrainResult:
         episode_rewards: list[float] = []
         episode_steps: list[int] = []
+        episode_losses: list[float] = []
+        episode_epsilons: list[float] = []
         start = time.monotonic()
+        total_steps = 0
 
         for ep in range(episodes):
             state, _ = self.env.reset()
             total_reward = 0.0
             steps = 0
             terminated = truncated = False
+            ep_losses: list[float] = []
+
+            episode_epsilons.append(self.epsilon)
 
             while not terminated and not truncated:
                 action = self._epsilon_greedy_action(state)
@@ -149,13 +174,20 @@ class DQNAgent(BaseAgent, name="dqn"):
                 self.replay_buffer.push(
                     state, action, float(reward), next_state, terminated
                 )
-                self._optimize()
+
+                if total_steps % self.optimize_freq == 0:
+                    loss = self._optimize()
+                    if loss is not None:
+                        ep_losses.append(loss)
+
                 total_reward += float(reward)
                 steps += 1
+                total_steps += 1
                 state = next_state
 
             episode_rewards.append(total_reward)
             episode_steps.append(steps)
+            episode_losses.append(sum(ep_losses) / len(ep_losses) if ep_losses else 0.0)
             self.epsilon = max(self.epsilon_min, self.epsilon * self.epsilon_decay)
 
             if (ep + 1) % self.target_update_freq == 0:
@@ -167,6 +199,8 @@ class DQNAgent(BaseAgent, name="dqn"):
             episode_rewards=episode_rewards,
             episode_steps=episode_steps,
             training_time=training_time,
+            episode_losses=episode_losses,
+            episode_epsilons=episode_epsilons,
         )
 
     def test(self, episodes: int) -> TestResult:
@@ -207,9 +241,9 @@ class DQNAgent(BaseAgent, name="dqn"):
     def save(self, path: Path) -> None:
         arrays: dict[str, Any] = {}
         for key, param in self.policy_net.state_dict().items():
-            arrays[f"policy_{key.replace('.', '__')}"] = param.numpy()
+            arrays[f"policy_{key.replace('.', '__')}"] = param.cpu().numpy()
         for key, param in self.target_net.state_dict().items():
-            arrays[f"target_{key.replace('.', '__')}"] = param.numpy()
+            arrays[f"target_{key.replace('.', '__')}"] = param.cpu().numpy()
 
         save_model(
             path,
@@ -231,18 +265,22 @@ class DQNAgent(BaseAgent, name="dqn"):
         hidden_sizes = metadata.get("hyperparams", {}).get(
             "hidden_sizes", self.hidden_sizes
         )
-        self.policy_net = _QNetwork(self.STATE_SIZE, self.ACTION_SIZE, hidden_sizes)
-        self.target_net = _QNetwork(self.STATE_SIZE, self.ACTION_SIZE, hidden_sizes)
+        self.policy_net = _QNetwork(self.STATE_SIZE, self.ACTION_SIZE, hidden_sizes).to(
+            self.device
+        )
+        self.target_net = _QNetwork(self.STATE_SIZE, self.ACTION_SIZE, hidden_sizes).to(
+            self.device
+        )
 
         policy_state_dict = {}
         target_state_dict = {}
         for key, value in data.items():
             if key.startswith("policy_"):
                 real_key = key[len("policy_") :].replace("__", ".")
-                policy_state_dict[real_key] = torch.from_numpy(value)
+                policy_state_dict[real_key] = torch.from_numpy(value).to(self.device)
             elif key.startswith("target_"):
                 real_key = key[len("target_") :].replace("__", ".")
-                target_state_dict[real_key] = torch.from_numpy(value)
+                target_state_dict[real_key] = torch.from_numpy(value).to(self.device)
 
         self.policy_net.load_state_dict(policy_state_dict)
         self.target_net.load_state_dict(target_state_dict)

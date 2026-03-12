@@ -49,6 +49,7 @@ class TabularAgent(BaseAgent):
     def train(self, episodes: int) -> TrainResult:
         episode_rewards: list[float] = []
         episode_steps: list[int] = []
+        episode_epsilons: list[float] = []
         start = time.monotonic()
 
         for _ in range(episodes):
@@ -57,6 +58,8 @@ class TabularAgent(BaseAgent):
             total_reward = 0.0
             steps = 0
             terminated = truncated = False
+
+            episode_epsilons.append(self.epsilon)
 
             while not terminated and not truncated:
                 next_state, reward, terminated, truncated, _ = self.env.step(action)
@@ -84,6 +87,7 @@ class TabularAgent(BaseAgent):
             episode_rewards=episode_rewards,
             episode_steps=episode_steps,
             training_time=training_time,
+            episode_epsilons=episode_epsilons,
         )
 
     def test(self, episodes: int) -> TestResult:

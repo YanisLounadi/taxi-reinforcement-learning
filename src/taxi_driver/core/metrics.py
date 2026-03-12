@@ -20,6 +20,8 @@ class TrainResult:
     episode_rewards: list[float]
     episode_steps: list[int]
     training_time: float
+    episode_losses: list[float] = field(default_factory=list)
+    episode_epsilons: list[float] = field(default_factory=list)
 
     @property
     def mean_reward(self) -> float:

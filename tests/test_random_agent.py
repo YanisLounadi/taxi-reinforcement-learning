@@ -63,3 +63,13 @@ def test_get_action_returns_valid_int():
         assert isinstance(action, (int, np.integer))
         assert 0 <= action <= 5
     env.close()
+
+
+def test_train_has_empty_losses_and_epsilons():
+    env = create_env(seed=42)
+    agent = BaseAgent.get_agent_class("random")(env, AgentConfig(seed=42))
+    result = agent.train(episodes=5)
+
+    assert result.episode_losses == []
+    assert result.episode_epsilons == []
+    env.close()

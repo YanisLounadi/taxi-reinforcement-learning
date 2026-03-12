@@ -77,3 +77,52 @@ def test_replay_buffer_nonempty_after_training():
 
     assert len(agent.replay_buffer) > 0
     env.close()
+
+
+def test_train_returns_episode_losses():
+    env = create_env(seed=42)
+    agent = BaseAgent.get_agent_class("dqn")(env, AgentConfig(seed=42))
+    result = agent.train(episodes=5)
+
+    assert len(result.episode_losses) == 5
+    assert all(isinstance(v, float) for v in result.episode_losses)
+    env.close()
+
+
+def test_train_returns_episode_epsilons():
+    env = create_env(seed=42)
+    agent = BaseAgent.get_agent_class("dqn")(env, AgentConfig(seed=42))
+    result = agent.train(episodes=5)
+
+    assert len(result.episode_epsilons) == 5
+    assert result.episode_epsilons[0] >= result.episode_epsilons[-1]
+    env.close()
+
+
+def test_device_attribute():
+    env = create_env(seed=42)
+    agent = BaseAgent.get_agent_class("dqn")(env, AgentConfig(seed=42))
+
+    assert agent.device is not None
+    assert str(agent.device) in ("cpu", "mps", "cuda")
+    env.close()
+
+
+def test_optimize_freq_hyperparameter():
+    env = create_env(seed=42)
+    agent = BaseAgent.get_agent_class("dqn")(
+        env, AgentConfig(seed=42, hyperparams={"optimize_freq": 8})
+    )
+
+    assert agent.optimize_freq == 8
+    env.close()
+
+
+def test_max_grad_norm_hyperparameter():
+    env = create_env(seed=42)
+    agent = BaseAgent.get_agent_class("dqn")(
+        env, AgentConfig(seed=42, hyperparams={"max_grad_norm": 0.5})
+    )
+
+    assert agent.max_grad_norm == 0.5
+    env.close()
