@@ -1,1 +1,1 @@
-from taxi_driver.agents import random  # noqa: F401
+from taxi_driver.agents import random, sarsa  # noqa: F401
