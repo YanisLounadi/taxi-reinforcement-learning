@@ -231,6 +231,48 @@ def kpi_bar_chart(
     return fig
 
 
+def runs_kpi_chart(
+    run_summaries: dict[str, tuple[float, float]],
+    *,
+    title: str,
+    yaxis_title: str,
+    as_percent: bool = False,
+) -> go.Figure:
+    """Flat bar chart — one bar per run for a single KPI (same agent)."""
+    palette = [
+        "#1f77b4",
+        "#ff7f0e",
+        "#2ca02c",
+        "#d62728",
+        "#9467bd",
+        "#8c564b",
+        "#e377c2",
+    ]
+    fig = go.Figure()
+    run_ids = list(run_summaries.keys())
+    means = [run_summaries[r][0] for r in run_ids]
+    stds = [run_summaries[r][1] for r in run_ids]
+    if as_percent:
+        means = [m * 100 for m in means]
+        stds = [s * 100 for s in stds]
+    fig.add_trace(
+        go.Bar(
+            x=run_ids,
+            y=means,
+            error_y=dict(type="data", array=stds, visible=True),
+            marker_color=[palette[i % len(palette)] for i in range(len(run_ids))],
+        )
+    )
+    fig.update_layout(
+        yaxis_title=yaxis_title,
+        title=title,
+        showlegend=False,
+        xaxis_tickangle=-30,
+        **LAYOUT_BASE,
+    )
+    return fig
+
+
 def grouped_kpi_chart(
     per_run_summary: dict[str, dict[str, dict[str, tuple[float, float]]]],
     metric_key: str,
