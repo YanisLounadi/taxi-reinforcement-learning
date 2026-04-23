@@ -18,23 +18,25 @@ from taxi_driver.core.serialization import load_model, save_model
 
 
 def _select_device(state_size: int, hidden_sizes: list[int]) -> torch.device:
-    # Small networks are faster on CPU due to MPS/CUDA transfer overhead.
+    # One-hot discrete states + small batches: CPU beats GPU due to transfer
+    # overhead. Only use GPU for very large networks (e.g. image-based DQN).
     total_params = state_size * hidden_sizes[0] if hidden_sizes else 0
-    if total_params < 100_000:
+    if total_params < 5_000_000:
         return torch.device("cpu")
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        return torch.device("mps")
     if torch.cuda.is_available():
         return torch.device("cuda")
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return torch.device("mps")
     return torch.device("cpu")
 
 
 class _QNetwork(nn.Module):
     def __init__(self, state_size: int, action_size: int, hidden_sizes: list[int]):
         super().__init__()
-        layers: list[nn.Module] = []
-        prev = state_size
-        for h in hidden_sizes:
+        self.embedding = nn.Embedding(state_size, hidden_sizes[0])
+        layers: list[nn.Module] = [nn.ReLU()]
+        prev = hidden_sizes[0]
+        for h in hidden_sizes[1:]:
             layers.append(nn.Linear(prev, h))
             layers.append(nn.ReLU())
             prev = h
@@ -42,7 +44,7 @@ class _QNetwork(nn.Module):
         self.network = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.network(x)
+        return self.network(self.embedding(x))
 
 
 class _ReplayBuffer:
@@ -72,12 +74,11 @@ class _ReplayBuffer:
 class DQNAgent(BaseAgent, name="dqn"):
     """Deep Q-Network agent using PyTorch."""
 
-    STATE_SIZE = 500
-    ACTION_SIZE = 6
-
     def __init__(self, env, config: AgentConfig) -> None:
         super().__init__(env, config)
         hp = config.hyperparams
+        self.state_size = env.observation_space.n
+        self.action_size = env.action_space.n
         self.lr = hp.get("lr", 0.001)
         self.gamma = hp.get("gamma", 0.99)
         self.epsilon = hp.get("epsilon", 1.0)
@@ -93,13 +94,13 @@ class DQNAgent(BaseAgent, name="dqn"):
         self._rng = np.random.default_rng(config.seed)
         torch.manual_seed(config.seed)
 
-        self.device = _select_device(self.STATE_SIZE, self.hidden_sizes)
+        self.device = _select_device(self.state_size, self.hidden_sizes)
 
         self.policy_net = _QNetwork(
-            self.STATE_SIZE, self.ACTION_SIZE, self.hidden_sizes
+            self.state_size, self.action_size, self.hidden_sizes
         ).to(self.device)
         self.target_net = _QNetwork(
-            self.STATE_SIZE, self.ACTION_SIZE, self.hidden_sizes
+            self.state_size, self.action_size, self.hidden_sizes
         ).to(self.device)
         self.target_net.load_state_dict(self.policy_net.state_dict())
         self.target_net.eval()
@@ -108,26 +109,18 @@ class DQNAgent(BaseAgent, name="dqn"):
         self.replay_buffer = _ReplayBuffer(self.replay_buffer_size)
         self._episodes_trained = 0
 
-    def _encode_state(self, state: int) -> torch.Tensor:
-        one_hot = torch.zeros(self.STATE_SIZE, device=self.device)
-        one_hot[state] = 1.0
-        return one_hot
-
     def get_action(self, state: int) -> int:
         with torch.no_grad():
-            q_values = self.policy_net(self._encode_state(state).unsqueeze(0))
-            return int(q_values.argmax(dim=1).item())
+            s = torch.tensor([state], dtype=torch.long, device=self.device)
+            return int(self.policy_net(s).argmax(dim=1).item())
 
     def _epsilon_greedy_action(self, state: int) -> int:
         if self._rng.random() < self.epsilon:
-            return int(self._rng.integers(0, self.ACTION_SIZE))
+            return int(self._rng.integers(0, self.action_size))
         return self.get_action(state)
 
     def _encode_batch(self, states: tuple[int, ...]) -> torch.Tensor:
-        indices = torch.tensor(states, dtype=torch.long, device=self.device)
-        batch = torch.zeros(len(states), self.STATE_SIZE, device=self.device)
-        batch.scatter_(1, indices.unsqueeze(1), 1.0)
-        return batch
+        return torch.tensor(states, dtype=torch.long, device=self.device)
 
     def _optimize(self) -> float | None:
         if len(self.replay_buffer) < self.batch_size:
@@ -290,10 +283,10 @@ class DQNAgent(BaseAgent, name="dqn"):
         hidden_sizes = metadata.get("hyperparams", {}).get(
             "hidden_sizes", self.hidden_sizes
         )
-        self.policy_net = _QNetwork(self.STATE_SIZE, self.ACTION_SIZE, hidden_sizes).to(
+        self.policy_net = _QNetwork(self.state_size, self.action_size, hidden_sizes).to(
             self.device
         )
-        self.target_net = _QNetwork(self.STATE_SIZE, self.ACTION_SIZE, hidden_sizes).to(
+        self.target_net = _QNetwork(self.state_size, self.action_size, hidden_sizes).to(
             self.device
         )
 

@@ -46,3 +46,32 @@ def test_valid_run_completes():
     assert result.returncode == 0
     assert "Results:" in result.stdout
     assert "Mean reward:" in result.stdout
+
+
+def test_hyperparameter_flags():
+    """CLI accepts hyperparameter tuning flags."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "taxi_driver.cli",
+            "qlearning",
+            "-n",
+            "10",
+            "-t",
+            "2",
+            "--mode",
+            "time-limited",
+            "--time-limit",
+            "5",
+            "--alpha",
+            "0.2",
+            "--gamma",
+            "0.95",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0
+    assert "Results:" in result.stdout
