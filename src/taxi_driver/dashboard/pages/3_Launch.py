@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import time
@@ -165,15 +166,46 @@ if submitted:
         text=True,
         bufsize=1,
     )
+
+    # tqdm writes progress via \r which Python's universal newlines turns into
+    # one line per refresh — collapse those into a single in-place line keyed
+    # by the bar's "desc" prefix so the log stays readable.
+    tqdm_re = re.compile(r"^\s*(\S[^|]*?)\s+\d+%\|")
+    ansi_re = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
     log_lines: list[str] = []
+    tqdm_idx_by_prefix: dict[str, int] = {}
+
+    def _render() -> None:
+        tail = log_lines[-400:]
+        log_box.code("\n".join(tail) or "…")
+
     try:
         assert proc.stdout is not None
-        for line in proc.stdout:
-            log_lines.append(line.rstrip())
-            # Keep only last 400 lines in view
-            if len(log_lines) > 400:
-                log_lines = log_lines[-400:]
-            log_box.code("\n".join(log_lines) or "…")
+        for raw_line in proc.stdout:
+            line = ansi_re.sub("", raw_line.rstrip())
+            if not line:
+                continue
+            m = tqdm_re.match(line)
+            if m:
+                prefix = m.group(1).strip()
+                idx = tqdm_idx_by_prefix.get(prefix)
+                if idx is not None and 0 <= idx < len(log_lines):
+                    log_lines[idx] = line
+                else:
+                    log_lines.append(line)
+                    tqdm_idx_by_prefix[prefix] = len(log_lines) - 1
+            else:
+                log_lines.append(line)
+                # Invalidate tqdm indices if we pruned
+                if len(log_lines) > 400:
+                    drop = len(log_lines) - 400
+                    log_lines = log_lines[-400:]
+                    tqdm_idx_by_prefix = {
+                        k: v - drop
+                        for k, v in tqdm_idx_by_prefix.items()
+                        if v - drop >= 0
+                    }
+            _render()
         rc = proc.wait()
     except Exception as exc:
         status.update(label=f"Error: {exc}", state="error")
