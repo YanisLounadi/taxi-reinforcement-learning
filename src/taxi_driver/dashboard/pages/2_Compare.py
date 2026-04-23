@@ -31,6 +31,7 @@ if len(selected) < 2:
 
 manifests = {rid: D.load_manifest(rid) for rid in selected}
 results_by_run = {rid: D.load_results(rid) for rid in selected}
+timeseries_by_run = {rid: D.load_timeseries(rid) for rid in selected}
 
 # Intersect agents across selected runs
 agent_sets = [set(D.available_agents(m)) for m in manifests.values() if m]
@@ -51,18 +52,27 @@ if not agents:
 st.markdown("### Convergence overlay")
 smoothing = st.slider("Smoothing window", 1, 200, 50, step=5)
 series = []
+missing_ts: list[str] = []
 for rid in selected:
-    res = results_by_run[rid]
+    ts = timeseries_by_run[rid]
     m = manifests[rid]
-    if res is None or m is None:
+    if m is None:
+        continue
+    if ts is None:
+        missing_ts.append(rid)
         continue
     seeds = D.seeds_of(m)
-    per_seed = res["per_seed"]
     for agent in agents:
-        if agent not in per_seed:
+        if agent not in ts:
             continue
-        runs_list = [per_seed[agent][str(s)]["train"]["episode_rewards"] for s in seeds]
+        runs_list = [ts[agent][str(s)]["episode_rewards"] for s in seeds]
         series.append((rid, agent, runs_list))
+if missing_ts:
+    st.warning(
+        "No timeseries.json for: "
+        + ", ".join(missing_ts)
+        + " — those runs are skipped from the overlay."
+    )
 st.plotly_chart(
     overlay_convergence_chart(series, smoothing=smoothing),
     use_container_width=True,

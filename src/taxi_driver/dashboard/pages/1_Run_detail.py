@@ -36,6 +36,7 @@ st.query_params["run_id"] = selected
 
 manifest = D.load_manifest(selected)
 results = D.load_results(selected)
+timeseries = D.load_timeseries(selected)
 if manifest is None or results is None:
     st.error(f"Missing manifest.json or results.json for run {selected}.")
     st.stop()
@@ -95,33 +96,41 @@ for col, agent in zip(cols, agents, strict=False):
     )
 
 # ── Plots ───────────────────────────────────────────────────────────────────
-st.markdown("### Convergence")
 per_seed = results["per_seed"]
-convergence = {
-    a: [per_seed[a][str(s)]["train"]["episode_rewards"] for s in seeds] for a in agents
-}
-smoothing = st.slider(
-    "Smoothing window (episodes)", min_value=1, max_value=200, value=50, step=5
-)
-st.plotly_chart(
-    convergence_chart(convergence, smoothing=smoothing),
-    use_container_width=True,
-)
 
-# Epsilon & loss (only for learning agents)
-eps_data = {
-    a: [per_seed[a][str(s)]["train"].get("episode_epsilons") or [] for s in seeds]
-    for a in agents
-}
-if any(any(r for r in runs_) for runs_ in eps_data.values()):
-    st.plotly_chart(epsilon_chart(eps_data), use_container_width=True)
+if timeseries is None:
+    st.warning(
+        "No timeseries.json for this run — convergence, epsilon and loss "
+        "plots are only available for runs produced after this artifact was "
+        "introduced. Re-run the benchmark to regenerate."
+    )
+else:
+    st.markdown("### Convergence")
+    convergence = {
+        a: [timeseries[a][str(s)]["episode_rewards"] for s in seeds] for a in agents
+    }
+    smoothing = st.slider(
+        "Smoothing window (episodes)", min_value=1, max_value=200, value=50, step=5
+    )
+    st.plotly_chart(
+        convergence_chart(convergence, smoothing=smoothing),
+        use_container_width=True,
+    )
 
-loss_data = {
-    a: [per_seed[a][str(s)]["train"].get("episode_losses") or [] for s in seeds]
-    for a in agents
-}
-if any(any(r for r in runs_) for runs_ in loss_data.values()):
-    st.plotly_chart(loss_chart(loss_data), use_container_width=True)
+    # Epsilon & loss (only for learning agents)
+    eps_data = {
+        a: [timeseries[a][str(s)].get("episode_epsilons") or [] for s in seeds]
+        for a in agents
+    }
+    if any(any(r for r in runs_) for runs_ in eps_data.values()):
+        st.plotly_chart(epsilon_chart(eps_data), use_container_width=True)
+
+    loss_data = {
+        a: [timeseries[a][str(s)].get("episode_losses") or [] for s in seeds]
+        for a in agents
+    }
+    if any(any(r for r in runs_) for runs_ in loss_data.values()):
+        st.plotly_chart(loss_chart(loss_data), use_container_width=True)
 
 # ── KPI bars ────────────────────────────────────────────────────────────────
 st.markdown("### KPI summary")
@@ -177,38 +186,39 @@ with c3:
     )
 
 # ── Sample efficiency ───────────────────────────────────────────────────────
-st.markdown("### Sample efficiency")
-eff_rows = []
-for agent in agents:
-    seed_eps = []
-    for s in seeds:
-        rewards = per_seed[agent][str(s)]["train"]["episode_rewards"]
-        ep = D.sample_efficiency(rewards)
-        if ep is not None:
-            seed_eps.append(ep)
-    if seed_eps:
-        eff_rows.append(
-            {
-                "agent": agent,
-                "episodes_to_95%_final": round(sum(seed_eps) / len(seed_eps)),
-                "n_seeds_converged": len(seed_eps),
-                "n_seeds_total": len(seeds),
-            }
-        )
-    else:
-        eff_rows.append(
-            {
-                "agent": agent,
-                "episodes_to_95%_final": None,
-                "n_seeds_converged": 0,
-                "n_seeds_total": len(seeds),
-            }
-        )
-st.dataframe(pd.DataFrame(eff_rows), hide_index=True, use_container_width=True)
-st.caption(
-    "Rolling mean reaching 95% of the last-decile mean. Non-learning agents "
-    "(random) typically don't reach the threshold."
-)
+if timeseries is not None:
+    st.markdown("### Sample efficiency")
+    eff_rows = []
+    for agent in agents:
+        seed_eps: list[int] = []
+        for s in seeds:
+            rewards = timeseries[agent][str(s)]["episode_rewards"]
+            ep = D.sample_efficiency(rewards)
+            if ep is not None:
+                seed_eps.append(ep)
+        if seed_eps:
+            eff_rows.append(
+                {
+                    "agent": agent,
+                    "episodes_to_95%_final": round(sum(seed_eps) / len(seed_eps)),
+                    "n_seeds_converged": len(seed_eps),
+                    "n_seeds_total": len(seeds),
+                }
+            )
+        else:
+            eff_rows.append(
+                {
+                    "agent": agent,
+                    "episodes_to_95%_final": None,
+                    "n_seeds_converged": 0,
+                    "n_seeds_total": len(seeds),
+                }
+            )
+    st.dataframe(pd.DataFrame(eff_rows), hide_index=True, use_container_width=True)
+    st.caption(
+        "Rolling mean reaching 95% of the last-decile mean. Non-learning agents "
+        "(random) typically don't reach the threshold."
+    )
 
 # ── Per-seed table ──────────────────────────────────────────────────────────
 with st.expander("Per-seed breakdown"):

@@ -54,6 +54,12 @@ def test_benchmark_runs_and_produces_outputs(output_dir: Path) -> None:
     assert (run_dir / "manifest.json").exists()
     assert (output_dir / "index.json").exists()
 
+    # Timeseries artifact with raw per-episode arrays
+    ts = json.loads((run_dir / "timeseries.json").read_text())
+    assert set(ts.keys()) == {"random", "qlearning"}
+    assert "42" in ts["qlearning"]
+    assert len(ts["qlearning"]["42"]["episode_rewards"]) == 100
+
     # Return dict structure
     assert "random" in results
     assert "qlearning" in results

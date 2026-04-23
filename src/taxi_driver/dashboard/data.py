@@ -57,6 +57,18 @@ def load_results(run_id: str, base: Path | None = None) -> dict | None:
     return json.loads(path.read_text())
 
 
+def load_timeseries(run_id: str, base: Path | None = None) -> dict | None:
+    """Load per-episode training arrays from timeseries.json.
+
+    Returns None for runs produced before this artifact existed.
+    """
+    base = base or output_dir()
+    path = base / "runs" / run_id / "timeseries.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+
 @lru_cache(maxsize=8)
 def agent_defaults(agent_name: str) -> dict:
     """Return the effective hyperparameters of a freshly-instantiated agent.
