@@ -282,6 +282,7 @@ def run_benchmark(
 
     # ── save raw JSON ────────────────────────────────────────────────────
     _save_json(results, summary, run_dir / "results.json")
+    _save_timeseries(results, run_dir / "timeseries.json")
 
     # ── generate plots ───────────────────────────────────────────────────
     _generate_plots(results, train_results, summary, agents, seeds, plots_dir)
@@ -427,6 +428,30 @@ def _save_json(
     }
     path.write_text(json.dumps(serializable, indent=2))
     print(f"\nResults saved to {path}")
+
+
+def _save_timeseries(
+    results: dict[str, dict[int, dict]],
+    path: Path,
+) -> None:
+    """Persist the per-episode training arrays separately from results.json.
+
+    Keeps results.json small and grep-friendly while letting the dashboard
+    render convergence / epsilon / loss plots from on-disk state.
+    """
+    payload = {
+        agent: {
+            str(seed): {
+                "episode_rewards": run["train"].get("episode_rewards", []),
+                "episode_steps": run["train"].get("episode_steps", []),
+                "episode_losses": run["train"].get("episode_losses", []),
+                "episode_epsilons": run["train"].get("episode_epsilons", []),
+            }
+            for seed, run in seeds.items()
+        }
+        for agent, seeds in results.items()
+    }
+    path.write_text(json.dumps(payload))
 
 
 # ── plots ────────────────────────────────────────────────────────────────────
