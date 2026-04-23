@@ -45,6 +45,7 @@ def _parse_benchmark_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-dir", type=Path, default=None, help="Output directory"
     )
+    parser.add_argument("--run-name", default=None, help="Override run id")
     ns = parser.parse_args(args)
     ns.command = "benchmark"
     return ns
@@ -163,6 +164,8 @@ def main(argv: list[str] | None = None) -> None:
             bm_argv += ["--test-episodes", str(args.test_episodes)]
         if args.output_dir is not None:
             bm_argv += ["--output-dir", str(args.output_dir)]
+        if args.run_name is not None:
+            bm_argv += ["--run-name", args.run_name]
         benchmark_main(bm_argv)
         return
 

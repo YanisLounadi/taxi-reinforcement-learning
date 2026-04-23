@@ -12,8 +12,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform as _platform
+import subprocess
+import sys
 import time
 from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +35,19 @@ DEFAULT_AGENTS = ["random", "sarsa", "qlearning", "dqn"]
 DEFAULT_SEEDS = [42, 123, 456, 789, 1337]
 DEFAULT_TRAIN_EPISODES = 10_000
 DEFAULT_TEST_EPISODES = 100
+
+HYPERPARAM_KEYS = (
+    "alpha",
+    "gamma",
+    "epsilon",
+    "epsilon_min",
+    "epsilon_decay",
+    "lr",
+    "batch_size",
+    "replay_buffer_size",
+    "target_update_freq",
+    "hidden_sizes",
+)
 
 
 # ── result containers ────────────────────────────────────────────────────────
@@ -59,6 +76,20 @@ def _seed_result_dict(train: TrainResult, test: TestResult) -> dict:
 # ── single seed runner ──────────────────────────────────────────────────────
 
 
+def _snapshot_hyperparams(agent) -> dict:
+    """Extract effective hyperparameters from an instantiated agent."""
+    snapshot: dict = {}
+    for key in HYPERPARAM_KEYS:
+        value = getattr(agent, key, None)
+        if value is None:
+            continue
+        if isinstance(value, list | tuple):
+            snapshot[key] = list(value)
+        else:
+            snapshot[key] = value
+    return snapshot
+
+
 def _run_single_seed(
     agent_name: str,
     seed: int,
@@ -66,7 +97,7 @@ def _run_single_seed(
     test_episodes: int,
     models_dir: Path,
     bar: tqdm,
-) -> tuple[int, dict, TrainResult]:
+) -> tuple[int, dict, TrainResult, dict]:
     """Train and test a single agent+seed combination."""
     import taxi_driver.agents  # noqa: F401 — populate registry
     from taxi_driver.agents.base import BaseAgent
@@ -76,6 +107,7 @@ def _run_single_seed(
     env = create_env(seed=seed)
     config = AgentConfig(seed=seed)
     agent = BaseAgent.get_agent_class(agent_name)(env, config)
+    hyperparams = _snapshot_hyperparams(agent)
 
     recent: deque[float] = deque(maxlen=100)
 
@@ -96,10 +128,96 @@ def _run_single_seed(
     test_result = agent.test(episodes=test_episodes)
     agent.save(models_dir / f"{agent_name}_seed{seed}.npz")
     env.close()
-    return seed, _seed_result_dict(train_result, test_result), train_result
+    return seed, _seed_result_dict(train_result, test_result), train_result, hyperparams
 
 
 # ── core benchmark loop ─────────────────────────────────────────────────────
+
+
+def _git_info() -> dict:
+    """Capture git state for reproducibility. Returns all-None on non-git dirs."""
+    try:
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        dirty = bool(
+            subprocess.check_output(
+                ["git", "status", "--porcelain"], stderr=subprocess.DEVNULL, text=True
+            ).strip()
+        )
+        return {"sha": sha, "short_sha": sha[:7], "branch": branch, "dirty": dirty}
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return {"sha": None, "short_sha": None, "branch": None, "dirty": False}
+
+
+def _make_run_id(git: dict) -> str:
+    ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    short = git.get("short_sha")
+    return f"{ts}_{short}" if short else ts
+
+
+def _allocate_run_dir(runs_dir: Path, run_id: str, explicit: bool) -> Path:
+    """Create a fresh run directory.
+
+    Raises FileExistsError on collision if ``explicit`` is True, else suffixes ``_N``.
+    """
+    candidate = runs_dir / run_id
+    if not candidate.exists():
+        candidate.mkdir()
+        return candidate
+    if explicit:
+        raise FileExistsError(f"Run directory already exists: {candidate}")
+    counter = 2
+    while (runs_dir / f"{run_id}_{counter}").exists():
+        counter += 1
+    candidate = runs_dir / f"{run_id}_{counter}"
+    candidate.mkdir()
+    return candidate
+
+
+def _rebuild_index(output_dir: Path) -> None:
+    """Scan runs/*/manifest.json and (re)write output_dir/index.json."""
+    runs_dir = output_dir / "runs"
+    entries: list[dict] = []
+    if runs_dir.exists():
+        for run_dir in runs_dir.iterdir():
+            manifest_path = run_dir / "manifest.json"
+            if not manifest_path.exists():
+                continue
+            try:
+                m = json.loads(manifest_path.read_text())
+            except json.JSONDecodeError:
+                continue
+            entries.append(
+                {
+                    "run_id": m.get("run_id", run_dir.name),
+                    "started_at": m.get("started_at"),
+                    "duration_s": m.get("duration_s"),
+                    "agents": m.get("agents", []),
+                    "seeds": m.get("seeds", []),
+                    "train_episodes": m.get("train_episodes"),
+                    "git_sha": (m.get("git") or {}).get("sha"),
+                    "headline": m.get("headline", {}),
+                }
+            )
+    entries.sort(key=lambda e: e.get("started_at") or "", reverse=True)
+    (output_dir / "index.json").write_text(
+        json.dumps({"runs": entries}, indent=2) + "\n"
+    )
+
+
+def _utc_now_iso() -> str:
+    return (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
 
 
 def run_benchmark(
@@ -108,14 +226,30 @@ def run_benchmark(
     train_episodes: int,
     test_episodes: int,
     output_dir: Path,
+    run_name: str | None = None,
 ) -> dict:
     """Run the full benchmark and return the raw results dict."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    models_dir = output_dir / "models"
-    models_dir.mkdir(exist_ok=True)
+    runs_dir = output_dir / "runs"
+    runs_dir.mkdir(exist_ok=True)
+
+    git = _git_info()
+    run_id = run_name or _make_run_id(git)
+    run_dir = _allocate_run_dir(runs_dir, run_id, explicit=run_name is not None)
+    run_id = run_dir.name  # may have been suffixed
+
+    models_dir = run_dir / "models"
+    models_dir.mkdir()
+    plots_dir = run_dir / "plots"
+    plots_dir.mkdir()
+
+    started_at = _utc_now_iso()
+    start_mono = time.monotonic()
+    print(f"Run ID: {run_id}  →  {run_dir}")
 
     results: dict[str, dict[int, dict]] = {}
     train_results: dict[str, dict[int, TrainResult]] = {}
+    hyperparams_used: dict[str, dict] = {}
 
     for agent_name in agents:
         results[agent_name] = {}
@@ -132,8 +266,8 @@ def run_benchmark(
             dynamic_ncols=True,
         )
 
-        for seed in seeds:
-            seed_val, result_dict, train_result = _run_single_seed(
+        for idx, seed in enumerate(seeds):
+            seed_val, result_dict, train_result, agent_hp = _run_single_seed(
                 agent_name,
                 seed,
                 train_episodes,
@@ -143,6 +277,8 @@ def run_benchmark(
             )
             results[agent_name][seed_val] = result_dict
             train_results[agent_name][seed_val] = train_result
+            if idx == 0:
+                hyperparams_used[agent_name] = agent_hp
 
         bar.close()
         elapsed = time.monotonic() - start
@@ -168,11 +304,43 @@ def run_benchmark(
     _print_table(summary, agents)
 
     # ── save raw JSON ────────────────────────────────────────────────────
-    _save_json(results, summary, output_dir / "benchmark_results.json")
+    _save_json(results, summary, run_dir / "results.json")
 
     # ── generate plots ───────────────────────────────────────────────────
-    _generate_plots(results, train_results, summary, agents, seeds, output_dir)
+    _generate_plots(results, train_results, summary, agents, seeds, plots_dir)
 
+    # ── manifest ─────────────────────────────────────────────────────────
+    duration = time.monotonic() - start_mono
+    manifest = {
+        "run_id": run_id,
+        "started_at": started_at,
+        "ended_at": _utc_now_iso(),
+        "duration_s": round(duration, 3),
+        "cli_argv": sys.argv[1:],
+        "git": git,
+        "python": _platform.python_version(),
+        "platform": _platform.platform(),
+        "agents": agents,
+        "seeds": seeds,
+        "train_episodes": train_episodes,
+        "test_episodes": test_episodes,
+        "hyperparams_used": hyperparams_used,
+        "headline": {
+            agent: {
+                "mean_reward": summary[agent]["mean_reward"][0],
+                "mean_reward_std": summary[agent]["mean_reward"][1],
+                "success_rate": summary[agent]["success_rate"][0],
+                "training_time": summary[agent]["training_time"][0],
+            }
+            for agent in agents
+        },
+    }
+    (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+    # ── index ────────────────────────────────────────────────────────────
+    _rebuild_index(output_dir)
+
+    print(f"\nRun artifacts → {run_dir}")
     return results
 
 
@@ -293,10 +461,9 @@ def _generate_plots(
     summary: dict[str, dict[str, tuple[float, float]]],
     agents: list[str],
     seeds: list[int],
-    output_dir: Path,
+    plots_dir: Path,
 ) -> None:
-    plots_dir = output_dir / "plots"
-    plots_dir.mkdir(exist_ok=True)
+    plots_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Convergence comparison (multi-seed ribbon)
     convergence_data: dict[str, list[list[float]]] = {}
@@ -419,6 +586,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=Path("benchmark_output"),
         help="Output directory (default: benchmark_output/)",
     )
+    parser.add_argument(
+        "--run-name",
+        default=None,
+        help="Override run id (default: {YYYY-MM-DD_HH-MM-SS}_{git_short_sha})",
+    )
     return parser.parse_args(argv)
 
 
@@ -435,6 +607,7 @@ def main(argv: list[str] | None = None) -> None:
         train_episodes=args.train_episodes,
         test_episodes=args.test_episodes,
         output_dir=args.output_dir,
+        run_name=args.run_name,
     )
 
 
