@@ -97,6 +97,7 @@ def _run_single_seed(
     test_episodes: int,
     models_dir: Path,
     bar: tqdm,
+    hyperparam_overrides: dict | None = None,
 ) -> tuple[int, dict, TrainResult, dict]:
     """Train and test a single agent+seed combination."""
     import taxi_driver.agents  # noqa: F401 — populate registry
@@ -105,7 +106,7 @@ def _run_single_seed(
     from taxi_driver.env.wrapper import create_env
 
     env = create_env(seed=seed)
-    config = AgentConfig(seed=seed)
+    config = AgentConfig(seed=seed, hyperparams=hyperparam_overrides or {})
     agent = BaseAgent.get_agent_class(agent_name)(env, config)
     hyperparams = _snapshot_hyperparams(agent)
 
@@ -227,6 +228,7 @@ def run_benchmark(
     test_episodes: int,
     output_dir: Path,
     run_name: str | None = None,
+    hyperparam_overrides: dict | None = None,
 ) -> dict:
     """Run the full benchmark and return the raw results dict."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -274,6 +276,7 @@ def run_benchmark(
                 test_episodes,
                 models_dir,
                 bar,
+                hyperparam_overrides=(hyperparam_overrides or {}).get(agent_name),
             )
             results[agent_name][seed_val] = result_dict
             train_results[agent_name][seed_val] = train_result
@@ -591,7 +594,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Override run id (default: {YYYY-MM-DD_HH-MM-SS}_{git_short_sha})",
     )
+    parser.add_argument(
+        "--hp-json",
+        default=None,
+        help=(
+            'Per-agent hyperparam overrides as JSON, e.g. \'{"dqn":{"lr":0.001},'
+            '"qlearning":{"alpha":0.2}}\''
+        ),
+    )
     return parser.parse_args(argv)
+
+
+def _parse_hp_json(raw: str | None) -> dict | None:
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"Invalid --hp-json: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SystemExit("--hp-json must decode to an object of {agent: {hp: val}}")
+    for agent, hps in data.items():
+        if not isinstance(hps, dict):
+            raise SystemExit(f"--hp-json[{agent!r}] must be an object")
+    return data
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -608,6 +634,7 @@ def main(argv: list[str] | None = None) -> None:
         test_episodes=args.test_episodes,
         output_dir=args.output_dir,
         run_name=args.run_name,
+        hyperparam_overrides=_parse_hp_json(args.hp_json),
     )
 
 
