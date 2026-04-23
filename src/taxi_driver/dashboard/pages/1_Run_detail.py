@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pandas as pd
 import streamlit as st
@@ -13,6 +14,11 @@ from taxi_driver.dashboard.charts import (
     epsilon_chart,
     kpi_bar_chart,
     loss_chart,
+)
+from taxi_driver.dashboard.play import (
+    ACTION_NAMES,
+    parse_model_filename,
+    play_episode,
 )
 
 st.set_page_config(page_title="Run detail · taxi-driver", layout="wide")
@@ -245,6 +251,77 @@ with st.expander("Per-seed breakdown"):
         file_name=f"{selected}_per_seed.csv",
         mime="text/csv",
     )
+
+# ── Play live ───────────────────────────────────────────────────────────────
+st.markdown("### Play live")
+models_dir = D.output_dir() / "runs" / selected / "models"
+model_files = sorted(models_dir.glob("*.npz")) if models_dir.exists() else []
+
+if not model_files:
+    st.info("No saved models found for this run.")
+else:
+    c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
+    with c1:
+        model_stem = st.selectbox(
+            "Model",
+            options=[f.stem for f in model_files],
+            help="Loads a trained agent from this run to play one episode.",
+        )
+    with c2:
+        play_seed = st.number_input(
+            "Episode seed",
+            value=2026,
+            step=1,
+            help="Seeds the env reset and action sampling.",
+        )
+    with c3:
+        max_steps = st.number_input(
+            "Max steps", value=200, min_value=10, max_value=500, step=10
+        )
+    with c4:
+        delay_ms = st.number_input(
+            "Frame delay (ms)", value=300, min_value=0, max_value=2000, step=50
+        )
+
+    parsed = parse_model_filename(model_stem)
+    if parsed is None:
+        st.warning(f"Cannot parse agent from filename: {model_stem}")
+    elif st.button("Play one episode", type="primary"):
+        agent_name, _ = parsed
+        model_path = models_dir / f"{model_stem}.npz"
+
+        frame_box = st.empty()
+        info_box = st.empty()
+        final: dict | None = None
+        for rec in play_episode(agent_name, model_path, int(play_seed), int(max_steps)):
+            frame_box.code(rec["frame"] or "(no frame)")
+            info_box.markdown(
+                f"**Step {rec['step']}** · "
+                f"action = {ACTION_NAMES.get(rec['action'], rec['action'])} · "
+                f"reward = {rec['reward']:+.0f} · "
+                f"total = {rec['total_reward']:+.0f}"
+            )
+            final = rec
+            if delay_ms:
+                time.sleep(delay_ms / 1000.0)
+
+        if final is None:
+            st.error("No steps played.")
+        elif final["terminated"]:
+            st.success(
+                f"Delivered in {final['step']} steps · "
+                f"total reward {final['total_reward']:+.0f}"
+            )
+        elif final["truncated"]:
+            st.warning(
+                f"Truncated at {final['step']} steps · "
+                f"total reward {final['total_reward']:+.0f}"
+            )
+        else:
+            st.info(
+                f"Stopped at max_steps={final['step']} · "
+                f"total reward {final['total_reward']:+.0f}"
+            )
 
 with st.expander("Raw manifest.json"):
     st.code(json.dumps(manifest, indent=2), language="json")
