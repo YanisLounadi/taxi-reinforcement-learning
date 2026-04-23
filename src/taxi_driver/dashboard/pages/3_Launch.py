@@ -10,105 +10,102 @@ from pathlib import Path
 
 import streamlit as st
 
+from taxi_driver.core.defaults import (
+    DEFAULT_AGENTS,
+    DEFAULT_SEEDS,
+    DEFAULT_TEST_EPISODES,
+    DEFAULT_TRAIN_EPISODES,
+)
 from taxi_driver.dashboard import data as D
 
 st.set_page_config(page_title="Launch run · taxi-driver", layout="wide")
 st.title("Launch a new benchmark run")
 
-AGENTS_ALL = ["random", "sarsa", "qlearning", "dqn"]
-TABULAR_AGENTS = {"sarsa", "qlearning"}
+
+# Map each HP key to how it is rendered / parsed (int vs float vs int-list).
+INT_KEYS = {"batch_size", "replay_buffer_size", "target_update_freq"}
+INT_LIST_KEYS = {"hidden_sizes"}
+
+
+def _format_default(key: str, value) -> str:
+    if key in INT_LIST_KEYS and isinstance(value, list):
+        return " ".join(str(v) for v in value)
+    return str(value)
+
+
+def _parse_hp(key: str, raw: str):
+    if key in INT_LIST_KEYS:
+        return [int(x) for x in raw.split()]
+    if key in INT_KEYS:
+        return int(raw)
+    return float(raw)
+
 
 # ── Form ────────────────────────────────────────────────────────────────────
 with st.form("launch_form"):
     col1, col2 = st.columns(2)
     with col1:
         selected_agents = st.multiselect(
-            "Agents", AGENTS_ALL, default=["qlearning", "dqn"]
+            "Agents",
+            DEFAULT_AGENTS,
+            default=DEFAULT_AGENTS,
         )
-        seeds_str = st.text_input("Seeds (comma-separated)", value="42,123,456")
+        seeds_str = st.text_input(
+            "Seeds (comma-separated)",
+            value=",".join(str(s) for s in DEFAULT_SEEDS),
+            help=(
+                "A seed fixes the RNGs (numpy, torch, env). Running the same "
+                "config across several seeds yields mean ± σ and exposes "
+                "variance. 3 = quick iteration, 5 = project default, 10+ = "
+                "publication-grade."
+            ),
+        )
         run_name = st.text_input("Run name (optional)", value="")
     with col2:
-        train_ep = st.number_input("Train episodes", min_value=10, value=1000, step=100)
-        test_ep = st.number_input("Test episodes", min_value=1, value=50, step=10)
+        train_ep = st.number_input(
+            "Train episodes",
+            min_value=10,
+            value=DEFAULT_TRAIN_EPISODES,
+            step=100,
+        )
+        test_ep = st.number_input(
+            "Test episodes",
+            min_value=1,
+            value=DEFAULT_TEST_EPISODES,
+            step=10,
+        )
         output_dir = st.text_input("Output directory", value=str(D.output_dir()))
 
     st.markdown("#### Hyperparameters")
     st.caption(
-        "Leave a field blank to use the agent's default. Values are applied "
-        "per-agent so different algorithms can share this form."
+        "Fields are pre-filled with each agent's built-in defaults (introspected "
+        "from the agent class — single source of truth). Edit to override, or "
+        "clear a field to force the agent's default."
     )
     hp_overrides: dict[str, dict] = {}
 
-    def _num(label: str, key: str, default: str = "") -> str | None:
-        val = st.text_input(label, value=default, key=key)
-        return val.strip() or None
-
     for agent in selected_agents:
+        defaults = D.agent_defaults(agent)
+        if not defaults:
+            continue
         with st.expander(f"{agent} hyperparameters", expanded=False):
             hp: dict = {}
-            if agent in TABULAR_AGENTS:
+            keys = list(defaults.keys())
+            # 3 columns per row for density
+            for row_start in range(0, len(keys), 3):
                 cols = st.columns(3)
-                with cols[0]:
-                    v = _num("alpha", f"{agent}_alpha")
-                    if v:
-                        hp["alpha"] = float(v)
-                with cols[1]:
-                    v = _num("gamma", f"{agent}_gamma")
-                    if v:
-                        hp["gamma"] = float(v)
-                with cols[2]:
-                    v = _num("epsilon", f"{agent}_epsilon")
-                    if v:
-                        hp["epsilon"] = float(v)
-                cols2 = st.columns(3)
-                with cols2[0]:
-                    v = _num("epsilon_min", f"{agent}_eps_min")
-                    if v:
-                        hp["epsilon_min"] = float(v)
-                with cols2[1]:
-                    v = _num("epsilon_decay", f"{agent}_eps_decay")
-                    if v:
-                        hp["epsilon_decay"] = float(v)
-            elif agent == "dqn":
-                cols = st.columns(3)
-                with cols[0]:
-                    v = _num("lr", f"{agent}_lr")
-                    if v:
-                        hp["lr"] = float(v)
-                with cols[1]:
-                    v = _num("gamma", f"{agent}_gamma")
-                    if v:
-                        hp["gamma"] = float(v)
-                with cols[2]:
-                    v = _num("batch_size", f"{agent}_bs")
-                    if v:
-                        hp["batch_size"] = int(v)
-                cols2 = st.columns(3)
-                with cols2[0]:
-                    v = _num("replay_buffer_size", f"{agent}_rbuf")
-                    if v:
-                        hp["replay_buffer_size"] = int(v)
-                with cols2[1]:
-                    v = _num("target_update_freq", f"{agent}_tuf")
-                    if v:
-                        hp["target_update_freq"] = int(v)
-                with cols2[2]:
-                    v = _num("hidden_sizes (e.g. 64 64)", f"{agent}_hs")
-                    if v:
-                        hp["hidden_sizes"] = [int(x) for x in v.split()]
-                cols3 = st.columns(3)
-                with cols3[0]:
-                    v = _num("epsilon", f"{agent}_eps")
-                    if v:
-                        hp["epsilon"] = float(v)
-                with cols3[1]:
-                    v = _num("epsilon_min", f"{agent}_eps_min_dqn")
-                    if v:
-                        hp["epsilon_min"] = float(v)
-                with cols3[2]:
-                    v = _num("epsilon_decay", f"{agent}_eps_decay_dqn")
-                    if v:
-                        hp["epsilon_decay"] = float(v)
+                for i, key in enumerate(keys[row_start : row_start + 3]):
+                    with cols[i]:
+                        raw = st.text_input(
+                            key,
+                            value=_format_default(key, defaults[key]),
+                            key=f"{agent}_{key}",
+                        ).strip()
+                        if raw:
+                            try:
+                                hp[key] = _parse_hp(key, raw)
+                            except ValueError:
+                                st.error(f"Invalid value for {key}: {raw!r}")
             if hp:
                 hp_overrides[agent] = hp
 

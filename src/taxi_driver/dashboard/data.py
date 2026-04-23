@@ -7,6 +7,7 @@ can exercise them without a runtime session.
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 DEFAULT_OUTPUT_DIR = Path("benchmark_output")
@@ -54,6 +55,29 @@ def load_results(run_id: str, base: Path | None = None) -> dict | None:
     if not path.exists():
         return None
     return json.loads(path.read_text())
+
+
+@lru_cache(maxsize=8)
+def agent_defaults(agent_name: str) -> dict:
+    """Return the effective hyperparameters of a freshly-instantiated agent.
+
+    Reads the ``hp.get(key, default)`` fallbacks in the agent's ``__init__``
+    by instantiating it on a disposable env — no parallel copy of default
+    values to maintain.
+    """
+    import taxi_driver.agents  # noqa: F401 — populate registry
+    from taxi_driver.agents.base import BaseAgent
+    from taxi_driver.core.config import AgentConfig
+    from taxi_driver.core.defaults import snapshot_hyperparams
+    from taxi_driver.env.wrapper import create_env
+
+    env = create_env(seed=0)
+    try:
+        agent_cls = BaseAgent.get_agent_class(agent_name)
+        agent = agent_cls(env, AgentConfig(seed=0))
+        return snapshot_hyperparams(agent)
+    finally:
+        env.close()
 
 
 def available_agents(manifest: dict) -> list[str]:

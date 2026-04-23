@@ -24,31 +24,19 @@ import numpy as np
 from tqdm import tqdm
 
 from taxi_driver.core.callbacks import EpisodeMetrics
+from taxi_driver.core.defaults import (
+    DEFAULT_AGENTS,
+    DEFAULT_SEEDS,
+    DEFAULT_TEST_EPISODES,
+    DEFAULT_TRAIN_EPISODES,
+    snapshot_hyperparams,
+)
 from taxi_driver.core.metrics import TestResult, TrainResult
 from taxi_driver.core.plotting import (
     plot_benchmark_comparison,
     plot_convergence_comparison,
     plot_training_progress,
 )
-
-DEFAULT_AGENTS = ["random", "sarsa", "qlearning", "dqn"]
-DEFAULT_SEEDS = [42, 123, 456, 789, 1337]
-DEFAULT_TRAIN_EPISODES = 10_000
-DEFAULT_TEST_EPISODES = 100
-
-HYPERPARAM_KEYS = (
-    "alpha",
-    "gamma",
-    "epsilon",
-    "epsilon_min",
-    "epsilon_decay",
-    "lr",
-    "batch_size",
-    "replay_buffer_size",
-    "target_update_freq",
-    "hidden_sizes",
-)
-
 
 # ── result containers ────────────────────────────────────────────────────────
 
@@ -76,20 +64,6 @@ def _seed_result_dict(train: TrainResult, test: TestResult) -> dict:
 # ── single seed runner ──────────────────────────────────────────────────────
 
 
-def _snapshot_hyperparams(agent) -> dict:
-    """Extract effective hyperparameters from an instantiated agent."""
-    snapshot: dict = {}
-    for key in HYPERPARAM_KEYS:
-        value = getattr(agent, key, None)
-        if value is None:
-            continue
-        if isinstance(value, list | tuple):
-            snapshot[key] = list(value)
-        else:
-            snapshot[key] = value
-    return snapshot
-
-
 def _run_single_seed(
     agent_name: str,
     seed: int,
@@ -108,7 +82,7 @@ def _run_single_seed(
     env = create_env(seed=seed)
     config = AgentConfig(seed=seed, hyperparams=hyperparam_overrides or {})
     agent = BaseAgent.get_agent_class(agent_name)(env, config)
-    hyperparams = _snapshot_hyperparams(agent)
+    hyperparams = snapshot_hyperparams(agent)
 
     recent: deque[float] = deque(maxlen=100)
 
