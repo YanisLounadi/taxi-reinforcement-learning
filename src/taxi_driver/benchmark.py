@@ -12,15 +12,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import multiprocessing
-import os
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from collections import deque
 from pathlib import Path
 
 import numpy as np
 from tqdm import tqdm
 
+from taxi_driver.core.callbacks import EpisodeMetrics
 from taxi_driver.core.metrics import TestResult, TrainResult
 from taxi_driver.core.plotting import (
     plot_benchmark_comparison,
@@ -57,7 +56,7 @@ def _seed_result_dict(train: TrainResult, test: TestResult) -> dict:
     }
 
 
-# ── worker function (top-level for pickling) ────────────────────────────────
+# ── single seed runner ──────────────────────────────────────────────────────
 
 
 def _run_single_seed(
@@ -66,8 +65,9 @@ def _run_single_seed(
     train_episodes: int,
     test_episodes: int,
     models_dir: Path,
+    bar: tqdm,
 ) -> tuple[int, dict, TrainResult]:
-    """Train and test a single agent+seed combination in a worker process."""
+    """Train and test a single agent+seed combination."""
     import taxi_driver.agents  # noqa: F401 — populate registry
     from taxi_driver.agents.base import BaseAgent
     from taxi_driver.core.config import AgentConfig
@@ -76,7 +76,23 @@ def _run_single_seed(
     env = create_env(seed=seed)
     config = AgentConfig(seed=seed)
     agent = BaseAgent.get_agent_class(agent_name)(env, config)
-    train_result = agent.train(episodes=train_episodes)
+
+    recent: deque[float] = deque(maxlen=100)
+
+    def on_episode(m: EpisodeMetrics) -> None:
+        recent.append(m.reward)
+        postfix: dict[str, str] = {
+            "seed": str(seed),
+            "reward": f"{sum(recent) / len(recent):.1f}",
+        }
+        if m.epsilon > 0:
+            postfix["ε"] = f"{m.epsilon:.3f}"
+        if m.loss is not None:
+            postfix["loss"] = f"{m.loss:.4f}"
+        bar.set_postfix(postfix, refresh=False)
+        bar.update(1)
+
+    train_result = agent.train(episodes=train_episodes, on_episode=on_episode)
     test_result = agent.test(episodes=test_episodes)
     agent.save(models_dir / f"{agent_name}_seed{seed}.npz")
     env.close()
@@ -101,9 +117,6 @@ def run_benchmark(
     results: dict[str, dict[int, dict]] = {}
     train_results: dict[str, dict[int, TrainResult]] = {}
 
-    max_workers = min(len(seeds), os.cpu_count() or 1)
-    ctx = multiprocessing.get_context("spawn")
-
     for agent_name in agents:
         results[agent_name] = {}
         train_results[agent_name] = {}
@@ -111,26 +124,27 @@ def run_benchmark(
         print(f"\n▸ {agent_name}")
         start = time.monotonic()
 
-        with ProcessPoolExecutor(max_workers=max_workers, mp_context=ctx) as executor:
-            futures = {
-                executor.submit(
-                    _run_single_seed,
-                    agent_name,
-                    seed,
-                    train_episodes,
-                    test_episodes,
-                    models_dir,
-                ): seed
-                for seed in seeds
-            }
-            bar = tqdm(total=len(seeds), desc="  Seeds", unit="seed")
-            for future in as_completed(futures):
-                seed, result_dict, train_result = future.result()
-                results[agent_name][seed] = result_dict
-                train_results[agent_name][seed] = train_result
-                bar.update(1)
-            bar.close()
+        total_ep = len(seeds) * train_episodes
+        bar = tqdm(
+            total=total_ep,
+            desc=f"  {agent_name}",
+            unit="ep",
+            dynamic_ncols=True,
+        )
 
+        for seed in seeds:
+            seed_val, result_dict, train_result = _run_single_seed(
+                agent_name,
+                seed,
+                train_episodes,
+                test_episodes,
+                models_dir,
+                bar,
+            )
+            results[agent_name][seed_val] = result_dict
+            train_results[agent_name][seed_val] = train_result
+
+        bar.close()
         elapsed = time.monotonic() - start
 
         # Per-agent summary line
@@ -138,8 +152,10 @@ def run_benchmark(
         test_steps = [d["test"]["mean_steps"] for d in results[agent_name].values()]
         test_success = [d["test"]["success_rate"] for d in results[agent_name].values()]
         print(
-            f"  reward={np.mean(test_rewards):.2f} ± {np.std(test_rewards):.1f}"
-            f" | steps={np.mean(test_steps):.1f} ± {np.std(test_steps):.1f}"
+            f"  reward={np.mean(test_rewards):.2f}"
+            f" ± {np.std(test_rewards):.1f}"
+            f" | steps={np.mean(test_steps):.1f}"
+            f" ± {np.std(test_steps):.1f}"
             f" | success={np.mean(test_success) * 100:.1f}%"
             f" ± {np.std(test_success) * 100:.1f}"
             f"  [{elapsed:.1f}s]"
@@ -175,10 +191,22 @@ def _aggregate(
         success = [d["test"]["success_rate"] for d in seeds_data.values()]
         train_time = [d["train"]["training_time"] for d in seeds_data.values()]
         summary[agent_name] = {
-            "mean_reward": (float(np.mean(rewards)), float(np.std(rewards))),
-            "mean_steps": (float(np.mean(steps)), float(np.std(steps))),
-            "success_rate": (float(np.mean(success)), float(np.std(success))),
-            "training_time": (float(np.mean(train_time)), float(np.std(train_time))),
+            "mean_reward": (
+                float(np.mean(rewards)),
+                float(np.std(rewards)),
+            ),
+            "mean_steps": (
+                float(np.mean(steps)),
+                float(np.std(steps)),
+            ),
+            "success_rate": (
+                float(np.mean(success)),
+                float(np.std(success)),
+            ),
+            "training_time": (
+                float(np.mean(train_time)),
+                float(np.std(train_time)),
+            ),
         }
     return summary
 
@@ -187,7 +215,8 @@ def _aggregate(
 
 
 def _print_table(
-    summary: dict[str, dict[str, tuple[float, float]]], agents: list[str]
+    summary: dict[str, dict[str, tuple[float, float]]],
+    agents: list[str],
 ) -> None:
     header = (
         f"{'Agent':<14} {'Mean Reward':>14} {'Mean Steps':>14} "

@@ -24,7 +24,9 @@ class TabularAgent(BaseAgent):
         self.epsilon = hp.get("epsilon", 1.0)
         self.epsilon_min = hp.get("epsilon_min", 0.01)
         self.epsilon_decay = hp.get("epsilon_decay", 0.9995)
-        self.q_table = np.zeros((500, 6))
+        self.state_size = env.observation_space.n
+        self.action_size = env.action_space.n
+        self.q_table = np.zeros((self.state_size, self.action_size))
         self._rng = np.random.default_rng(config.seed)
         self._episodes_trained = 0
 
@@ -33,7 +35,7 @@ class TabularAgent(BaseAgent):
 
     def _epsilon_greedy_action(self, state: int) -> int:
         if self._rng.random() < self.epsilon:
-            return int(self._rng.integers(0, 6))
+            return int(self._rng.integers(0, self.action_size))
         return int(np.argmax(self.q_table[state]))
 
     @abstractmethod

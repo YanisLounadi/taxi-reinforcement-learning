@@ -101,6 +101,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Path to a saved model to load (skips training)",
     )
+    # Hyperparameters (all optional, None = agent default)
+    hp = parser.add_argument_group("hyperparameters", "Tune algorithm parameters")
+    hp.add_argument("--alpha", type=float, default=None, help="Learning rate")
+    hp.add_argument("--gamma", type=float, default=None, help="Discount factor")
+    hp.add_argument("--epsilon", type=float, default=None, help="Initial epsilon")
+    hp.add_argument("--epsilon-min", type=float, default=None, help="Min epsilon")
+    hp.add_argument("--epsilon-decay", type=float, default=None, help="Decay rate")
+    hp.add_argument("--lr", type=float, default=None, help="Learning rate (DQN)")
+    hp.add_argument("--batch-size", type=int, default=None, help="Batch size")
+    hp.add_argument(
+        "--replay-buffer-size",
+        type=int,
+        default=None,
+        help="Replay buffer size",
+    )
+    hp.add_argument(
+        "--target-update-freq",
+        type=int,
+        default=None,
+        help="Target net update freq",
+    )
+    hp.add_argument(
+        "--hidden-sizes",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Hidden layer sizes",
+    )
+
     args = parser.parse_args(argv)
     args.command = "run"
 
@@ -138,7 +167,22 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     agent_cls = BaseAgent.get_agent_class(args.algorithm)
-    config = AgentConfig(seed=args.seed)
+
+    # Build hyperparams from CLI flags
+    hp_map = {
+        "alpha": args.alpha,
+        "gamma": args.gamma,
+        "epsilon": args.epsilon,
+        "epsilon_min": args.epsilon_min,
+        "epsilon_decay": args.epsilon_decay,
+        "lr": args.lr,
+        "batch_size": args.batch_size,
+        "replay_buffer_size": args.replay_buffer_size,
+        "target_update_freq": args.target_update_freq,
+        "hidden_sizes": args.hidden_sizes,
+    }
+    hyperparams = {k: v for k, v in hp_map.items() if v is not None}
+    config = AgentConfig(seed=args.seed, hyperparams=hyperparams)
     env = create_env(seed=args.seed)
     agent = agent_cls(env, config)
 
