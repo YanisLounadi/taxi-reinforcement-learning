@@ -10,10 +10,19 @@ those values to keep in sync.
 
 from __future__ import annotations
 
-DEFAULT_AGENTS: list[str] = ["random", "sarsa", "qlearning", "dqn"]
+# Ordered from simplest to most complex — the narrative order used everywhere.
+DEFAULT_AGENTS: list[str] = ["random", "montecarlo", "sarsa", "qlearning", "dqn"]
+DEFAULT_SEED: int = 42
 DEFAULT_SEEDS: list[int] = [42, 123, 456, 789, 1337]
 DEFAULT_TRAIN_EPISODES: int = 10_000
 DEFAULT_TEST_EPISODES: int = 100
+DEFAULT_EVAL_MODE: str = "sampled"
+EVAL_MODES: tuple[str, ...] = ("sampled", "exhaustive")
+
+# Evaluation must not depend on where the training run left the env's PRNG
+# stream, so test() re-seeds with a seed derived from the training seed.
+# The offset keeps the two streams distinct for any plausible seed choice.
+EVAL_SEED_OFFSET: int = 10_000
 
 # Attributes considered "hyperparameters" for snapshotting and display.
 HYPERPARAM_KEYS: tuple[str, ...] = (
@@ -26,6 +35,8 @@ HYPERPARAM_KEYS: tuple[str, ...] = (
     "batch_size",
     "replay_buffer_size",
     "target_update_freq",
+    "target_update_freq_steps",
+    "double_dqn",
     "hidden_sizes",
 )
 
