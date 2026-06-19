@@ -13,7 +13,7 @@ import torch.optim as optim
 from taxi_driver.agents.base import BaseAgent
 from taxi_driver.core.callbacks import EpisodeMetrics, OnEpisodeCallback
 from taxi_driver.core.config import AgentConfig
-from taxi_driver.core.metrics import EpisodeRecord, TestResult, TrainResult
+from taxi_driver.core.metrics import TrainResult
 from taxi_driver.core.serialization import load_model, save_model
 
 
@@ -86,13 +86,23 @@ class DQNAgent(BaseAgent, name="dqn"):
         self.epsilon_decay = hp.get("epsilon_decay", 0.9995)
         self.batch_size = hp.get("batch_size", 64)
         self.replay_buffer_size = hp.get("replay_buffer_size", 10000)
+        # Target net sync cadence: every N EPISODES by default; when
+        # target_update_freq_steps is set it syncs every N env STEPS instead
+        # (finer-grained, less abrupt — candidate fix for training variance).
         self.target_update_freq = hp.get("target_update_freq", 100)
+        self.target_update_freq_steps = hp.get("target_update_freq_steps", None)
+        # Double DQN: pick argmax with policy_net, value it with target_net —
+        # removes the max-operator overestimation bias of vanilla DQN.
+        self.double_dqn = bool(hp.get("double_dqn", False))
         self.hidden_sizes: list[int] = hp.get("hidden_sizes", [64, 64])
         self.optimize_freq: int = hp.get("optimize_freq", 4)
         self.max_grad_norm: float = hp.get("max_grad_norm", 1.0)
 
         self._rng = np.random.default_rng(config.seed)
         torch.manual_seed(config.seed)
+        # warn_only: fall back with a warning if an op has no deterministic
+        # implementation on the current device, rather than crashing.
+        torch.use_deterministic_algorithms(True, warn_only=True)
 
         self.device = _select_device(self.state_size, self.hidden_sizes)
 
@@ -142,7 +152,15 @@ class DQNAgent(BaseAgent, name="dqn"):
         q_values = self.policy_net(state_batch).gather(1, action_batch).squeeze(1)
 
         with torch.no_grad():
-            next_q_values = self.target_net(next_state_batch).max(dim=1).values
+            if self.double_dqn:
+                next_actions = self.policy_net(next_state_batch).argmax(
+                    dim=1, keepdim=True
+                )
+                next_q_values = (
+                    self.target_net(next_state_batch).gather(1, next_actions).squeeze(1)
+                )
+            else:
+                next_q_values = self.target_net(next_state_batch).max(dim=1).values
             td_targets = reward_batch + self.gamma * next_q_values * (
                 1 - terminated_batch
             )
@@ -160,8 +178,9 @@ class DQNAgent(BaseAgent, name="dqn"):
     ) -> TrainResult:
         episode_rewards: list[float] = []
         episode_steps: list[int] = []
-        episode_losses: list[float] = []
+        episode_losses: list[float | None] = []
         episode_epsilons: list[float] = []
+        episode_successes: list[bool] = []
         start = time.monotonic()
         total_steps = 0
 
@@ -191,13 +210,25 @@ class DQNAgent(BaseAgent, name="dqn"):
                 total_steps += 1
                 state = next_state
 
+                if (
+                    self.target_update_freq_steps is not None
+                    and total_steps % self.target_update_freq_steps == 0
+                ):
+                    self.target_net.load_state_dict(self.policy_net.state_dict())
+
             episode_rewards.append(total_reward)
             episode_steps.append(steps)
-            ep_mean_loss = sum(ep_losses) / len(ep_losses) if ep_losses else 0.0
+            episode_successes.append(terminated)
+            # None (not 0.0) when no optimizer step ran, so loss curves are not
+            # dragged down by artificial zeros before the buffer fills.
+            ep_mean_loss = sum(ep_losses) / len(ep_losses) if ep_losses else None
             episode_losses.append(ep_mean_loss)
             self.epsilon = max(self.epsilon_min, self.epsilon * self.epsilon_decay)
 
-            if (ep + 1) % self.target_update_freq == 0:
+            if (
+                self.target_update_freq_steps is None
+                and (ep + 1) % self.target_update_freq == 0
+            ):
                 self.target_net.load_state_dict(self.policy_net.state_dict())
 
             if on_episode is not None:
@@ -219,41 +250,7 @@ class DQNAgent(BaseAgent, name="dqn"):
             training_time=training_time,
             episode_losses=episode_losses,
             episode_epsilons=episode_epsilons,
-        )
-
-    def test(self, episodes: int) -> TestResult:
-        episode_rewards: list[float] = []
-        episode_steps: list[int] = []
-        episode_records: list[EpisodeRecord] = []
-
-        for _ in range(episodes):
-            state, _ = self.env.reset()
-            total_reward = 0.0
-            steps_list: list[tuple[int, int, float, int]] = []
-            terminated = truncated = False
-
-            while not terminated and not truncated:
-                action = self.get_action(state)
-                next_state, reward, terminated, truncated, _ = self.env.step(action)
-                steps_list.append((state, action, float(reward), next_state))
-                total_reward += float(reward)
-                state = next_state
-
-            episode_rewards.append(total_reward)
-            episode_steps.append(len(steps_list))
-            episode_records.append(
-                EpisodeRecord(
-                    steps=steps_list,
-                    total_reward=total_reward,
-                    step_count=len(steps_list),
-                    success=total_reward > 0,
-                )
-            )
-
-        return TestResult(
-            episode_rewards=episode_rewards,
-            episode_steps=episode_steps,
-            episode_records=episode_records,
+            episode_successes=episode_successes,
         )
 
     def save(self, path: Path) -> None:
