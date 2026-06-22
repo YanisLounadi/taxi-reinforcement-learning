@@ -1,1 +1,7 @@
-from taxi_driver.agents import dqn, qlearning, random, sarsa  # noqa: F401
+from taxi_driver.agents import (  # noqa: F401
+    dqn,
+    montecarlo,
+    qlearning,
+    random,
+    sarsa,
+)
