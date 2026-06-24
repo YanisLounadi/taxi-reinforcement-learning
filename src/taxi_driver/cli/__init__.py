@@ -9,15 +9,25 @@ from pathlib import Path
 from taxi_driver.agents.base import BaseAgent
 from taxi_driver.cli.display import replay_episode
 from taxi_driver.core.config import AgentConfig
+from taxi_driver.core.defaults import DEFAULT_EVAL_MODE, DEFAULT_SEED, EVAL_MODES
 from taxi_driver.core.metrics import MetricsCollector
 from taxi_driver.core.plotting import plot_training_progress
 from taxi_driver.env.wrapper import create_env
 
 
+def _first_token(argv: list[str] | None) -> str | None:
+    args = argv if argv is not None else sys.argv[1:]
+    return args[0] if args else None
+
+
 def _is_benchmark(argv: list[str] | None) -> bool:
     """Check if the first positional argument is 'benchmark'."""
-    args = argv if argv is not None else sys.argv[1:]
-    return len(args) > 0 and args[0] == "benchmark"
+    return _first_token(argv) == "benchmark"
+
+
+def _is_sweep(argv: list[str] | None) -> bool:
+    """Check if the first positional argument is 'sweep'."""
+    return _first_token(argv) == "sweep"
 
 
 def _parse_benchmark_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -46,6 +56,17 @@ def _parse_benchmark_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--output-dir", type=Path, default=None, help="Output directory"
     )
     parser.add_argument("--run-name", default=None, help="Override run id")
+    parser.add_argument(
+        "--eval-mode",
+        choices=EVAL_MODES,
+        default=None,
+        help="Evaluation mode: sampled episodes or all 300 initial states",
+    )
+    parser.add_argument(
+        "--hp-json",
+        default=None,
+        help='Per-agent hyperparam overrides as JSON, e.g. \'{"dqn":{"lr":0.001}}\'',
+    )
     ns = parser.parse_args(args)
     ns.command = "benchmark"
     return ns
@@ -54,6 +75,10 @@ def _parse_benchmark_args(argv: list[str] | None = None) -> argparse.Namespace:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if _is_benchmark(argv):
         return _parse_benchmark_args(argv)
+    if _is_sweep(argv):
+        args = argv if argv is not None else sys.argv[1:]
+        ns = argparse.Namespace(command="sweep", sweep_argv=args[1:])
+        return ns
 
     parser = argparse.ArgumentParser(
         prog="taxi-driver",
@@ -87,8 +112,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--seed",
         type=int,
-        default=42,
-        help="Random seed (default: 42)",
+        default=DEFAULT_SEED,
+        help=f"Random seed (default: {DEFAULT_SEED})",
+    )
+    parser.add_argument(
+        "--eval-seed",
+        type=int,
+        default=None,
+        help=(
+            "Seed for the evaluation phase (default: seed + 10000). Kept "
+            "separate from --seed so test start states do not depend on "
+            "training length"
+        ),
+    )
+    parser.add_argument(
+        "--eval-mode",
+        choices=EVAL_MODES,
+        default=DEFAULT_EVAL_MODE,
+        help=(
+            "'sampled' evaluates on --test-episodes random start states; "
+            "'exhaustive' evaluates once from each of the 300 valid start "
+            "states (ignores --test-episodes)"
+        ),
     )
     parser.add_argument(
         "--time-limit",
@@ -166,7 +211,17 @@ def main(argv: list[str] | None = None) -> None:
             bm_argv += ["--output-dir", str(args.output_dir)]
         if args.run_name is not None:
             bm_argv += ["--run-name", args.run_name]
+        if args.eval_mode is not None:
+            bm_argv += ["--eval-mode", args.eval_mode]
+        if args.hp_json is not None:
+            bm_argv += ["--hp-json", args.hp_json]
         benchmark_main(bm_argv)
+        return
+
+    if args.command == "sweep":
+        from taxi_driver.sweep import main as sweep_main
+
+        sweep_main(args.sweep_argv)
         return
 
     agent_cls = BaseAgent.get_agent_class(args.algorithm)
@@ -185,7 +240,9 @@ def main(argv: list[str] | None = None) -> None:
         "hidden_sizes": args.hidden_sizes,
     }
     hyperparams = {k: v for k, v in hp_map.items() if v is not None}
-    config = AgentConfig(seed=args.seed, hyperparams=hyperparams)
+    config = AgentConfig(
+        seed=args.seed, hyperparams=hyperparams, eval_seed=args.eval_seed
+    )
     env = create_env(seed=args.seed)
     agent = agent_cls(env, config)
 
@@ -209,8 +266,9 @@ def main(argv: list[str] | None = None) -> None:
 
         episode_rewards: list[float] = []
         episode_steps: list[int] = []
-        episode_losses: list[float] = []
+        episode_losses: list[float | None] = []
         episode_epsilons: list[float] = []
+        episode_successes: list[bool] = []
         recent_rewards: deque[float] = deque(maxlen=100)
         start = time.monotonic()
         episodes_done = 0
@@ -227,6 +285,7 @@ def main(argv: list[str] | None = None) -> None:
                 episode_steps.extend(result.episode_steps)
                 episode_losses.extend(result.episode_losses)
                 episode_epsilons.extend(result.episode_epsilons)
+                episode_successes.extend(result.episode_successes)
                 episodes_done += 1
 
                 recent_rewards.append(result.episode_rewards[0])
@@ -251,6 +310,7 @@ def main(argv: list[str] | None = None) -> None:
             training_time=training_time,
             episode_losses=episode_losses,
             episode_epsilons=episode_epsilons,
+            episode_successes=episode_successes,
         )
         collector.record(args.algorithm, "train", train_result)
         print(f"Training completed in {training_time:.1f}s ({episodes_done} episodes)")
@@ -281,8 +341,12 @@ def main(argv: list[str] | None = None) -> None:
             )
 
     # Testing
-    print(f"\nTesting {args.algorithm} agent for {args.test_episodes} episodes...")
-    test_result = agent.test(episodes=args.test_episodes)
+    if args.eval_mode == "exhaustive":
+        print(f"\nTesting {args.algorithm} agent on all 300 initial states...")
+        test_result = agent.test_exhaustive()
+    else:
+        print(f"\nTesting {args.algorithm} agent for {args.test_episodes} episodes...")
+        test_result = agent.test(episodes=args.test_episodes)
     collector.record(args.algorithm, "test", test_result)
 
     # Summary
@@ -290,9 +354,14 @@ def main(argv: list[str] | None = None) -> None:
         f"{train_result.training_time:.2f}s" if train_result else "N/A (loaded)"
     )
     print("\nResults:")
+    if args.eval_mode == "exhaustive":
+        n = len(test_result.episode_rewards)
+        print(f"  Coverage:      {n}/300 initial states")
     print(f"  Mean reward:   {test_result.mean_reward:.2f}")
     print(f"  Mean steps:    {test_result.mean_steps:.2f}")
     print(f"  Success rate:  {test_result.success_rate * 100:.2f}%")
+    if test_result.mean_steps_success is not None:
+        print(f"  Steps (successful episodes): {test_result.mean_steps_success:.2f}")
     print(f"  Training time: {training_time_str}")
 
     # Save model
@@ -306,9 +375,10 @@ def main(argv: list[str] | None = None) -> None:
         plot_training_progress(train_result, args.algorithm, plot_path)
         print(f"Training plot saved to {plot_path}")
 
-    # User mode: replay a random episode
+    # User mode: replay a random episode (seeded so reruns replay the same one)
     if args.mode == "user" and test_result.episode_records:
-        episode_idx = stdlib_random.randint(0, len(test_result.episode_records) - 1)
+        replay_rng = stdlib_random.Random(args.seed)
+        episode_idx = replay_rng.randint(0, len(test_result.episode_records) - 1)
         record = test_result.episode_records[episode_idx]
         replay_env = create_env(render_mode="ansi", seed=args.seed)
         print(f"\n=== Replaying episode {episode_idx + 1} ===")

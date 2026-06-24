@@ -26,24 +26,46 @@ from tqdm import tqdm
 from taxi_driver.core.callbacks import EpisodeMetrics
 from taxi_driver.core.defaults import (
     DEFAULT_AGENTS,
+    DEFAULT_EVAL_MODE,
     DEFAULT_SEEDS,
     DEFAULT_TEST_EPISODES,
     DEFAULT_TRAIN_EPISODES,
+    EVAL_MODES,
     snapshot_hyperparams,
 )
 from taxi_driver.core.metrics import TestResult, TrainResult
 from taxi_driver.core.plotting import (
     plot_benchmark_comparison,
     plot_convergence_comparison,
-    plot_training_progress,
+    plot_training_progress_multiseed,
 )
+from taxi_driver.core.stats import ci95_ribbon
+from taxi_driver.core.stats import stats as _stats
 
 # ── result containers ────────────────────────────────────────────────────────
+
+
+# Per-episode arrays live in timeseries.json, not results.json (kept small).
+_TRAIN_ARRAY_KEYS = (
+    "episode_rewards",
+    "episode_steps",
+    "episode_losses",
+    "episode_epsilons",
+    "episode_successes",
+)
+_TEST_ARRAY_KEYS = (
+    "episode_rewards",
+    "episode_steps",
+    "episode_successes",
+    "initial_states",
+)
 
 
 def _seed_result_dict(train: TrainResult, test: TestResult) -> dict:
     return {
         "train": {
+            # Diagnostic metrics only: they include epsilon-greedy exploration
+            # and must not be read as performance KPIs (see the test block).
             "mean_reward": train.mean_reward,
             "mean_steps": train.mean_steps,
             "success_rate": train.success_rate,
@@ -52,11 +74,20 @@ def _seed_result_dict(train: TrainResult, test: TestResult) -> dict:
             "episode_steps": train.episode_steps,
             "episode_losses": train.episode_losses,
             "episode_epsilons": train.episode_epsilons,
+            "episode_successes": train.episode_successes,
         },
         "test": {
             "mean_reward": test.mean_reward,
             "mean_steps": test.mean_steps,
             "success_rate": test.success_rate,
+            "positive_reward_rate": test.positive_reward_rate,
+            "mean_steps_success": test.mean_steps_success,
+            "eval_mode": test.eval_mode,
+            "n_episodes": len(test.episode_rewards),
+            "episode_rewards": test.episode_rewards,
+            "episode_steps": test.episode_steps,
+            "episode_successes": test.episode_successes,
+            "initial_states": [r.initial_state for r in test.episode_records],
         },
     }
 
@@ -72,6 +103,7 @@ def _run_single_seed(
     models_dir: Path,
     bar: tqdm,
     hyperparam_overrides: dict | None = None,
+    eval_mode: str = DEFAULT_EVAL_MODE,
 ) -> tuple[int, dict, TrainResult, dict]:
     """Train and test a single agent+seed combination."""
     import taxi_driver.agents  # noqa: F401 — populate registry
@@ -100,7 +132,10 @@ def _run_single_seed(
         bar.update(1)
 
     train_result = agent.train(episodes=train_episodes, on_episode=on_episode)
-    test_result = agent.test(episodes=test_episodes)
+    if eval_mode == "exhaustive":
+        test_result = agent.test_exhaustive()
+    else:
+        test_result = agent.test(episodes=test_episodes)
     agent.save(models_dir / f"{agent_name}_seed{seed}.npz")
     env.close()
     return seed, _seed_result_dict(train_result, test_result), train_result, hyperparams
@@ -171,6 +206,7 @@ def _rebuild_index(output_dir: Path) -> None:
             entries.append(
                 {
                     "run_id": m.get("run_id", run_dir.name),
+                    "type": m.get("type", "benchmark"),
                     "started_at": m.get("started_at"),
                     "duration_s": m.get("duration_s"),
                     "agents": m.get("agents", []),
@@ -203,6 +239,7 @@ def run_benchmark(
     output_dir: Path,
     run_name: str | None = None,
     hyperparam_overrides: dict | None = None,
+    eval_mode: str = DEFAULT_EVAL_MODE,
 ) -> dict:
     """Run the full benchmark and return the raw results dict."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -251,6 +288,7 @@ def run_benchmark(
                 models_dir,
                 bar,
                 hyperparam_overrides=(hyperparam_overrides or {}).get(agent_name),
+                eval_mode=eval_mode,
             )
             results[agent_name][seed_val] = result_dict
             train_results[agent_name][seed_val] = train_result
@@ -260,17 +298,14 @@ def run_benchmark(
         bar.close()
         elapsed = time.monotonic() - start
 
-        # Per-agent summary line
-        test_rewards = [d["test"]["mean_reward"] for d in results[agent_name].values()]
-        test_steps = [d["test"]["mean_steps"] for d in results[agent_name].values()]
-        test_success = [d["test"]["success_rate"] for d in results[agent_name].values()]
+        # Per-agent summary line (± sample std across seeds)
+        rw = _stats([d["test"]["mean_reward"] for d in results[agent_name].values()])
+        st = _stats([d["test"]["mean_steps"] for d in results[agent_name].values()])
+        sr = _stats([d["test"]["success_rate"] for d in results[agent_name].values()])
         print(
-            f"  reward={np.mean(test_rewards):.2f}"
-            f" ± {np.std(test_rewards):.1f}"
-            f" | steps={np.mean(test_steps):.1f}"
-            f" ± {np.std(test_steps):.1f}"
-            f" | success={np.mean(test_success) * 100:.1f}%"
-            f" ± {np.std(test_success) * 100:.1f}"
+            f"  reward={rw['mean']:.2f} ± {rw['std']:.1f}"
+            f" | steps={st['mean']:.1f} ± {st['std']:.1f}"
+            f" | success={sr['mean'] * 100:.1f}% ± {sr['std'] * 100:.1f}"
             f"  [{elapsed:.1f}s]"
         )
 
@@ -302,13 +337,15 @@ def run_benchmark(
         "seeds": seeds,
         "train_episodes": train_episodes,
         "test_episodes": test_episodes,
+        "eval_mode": eval_mode,
         "hyperparams_used": hyperparams_used,
         "headline": {
             agent: {
-                "mean_reward": summary[agent]["mean_reward"][0],
-                "mean_reward_std": summary[agent]["mean_reward"][1],
-                "success_rate": summary[agent]["success_rate"][0],
-                "training_time": summary[agent]["training_time"][0],
+                "mean_reward": summary[agent]["mean_reward"]["mean"],
+                "mean_reward_std": summary[agent]["mean_reward"]["std"],
+                "mean_reward_ci95": summary[agent]["mean_reward"]["ci95"],
+                "success_rate": summary[agent]["success_rate"]["mean"],
+                "training_time": summary[agent]["training_time"]["mean"],
             }
             for agent in agents
         },
@@ -327,9 +364,9 @@ def run_benchmark(
 
 def _aggregate(
     results: dict[str, dict[int, dict]], agents: list[str]
-) -> dict[str, dict[str, tuple[float, float]]]:
-    """Return {agent: {metric: (mean, std)}} across seeds."""
-    summary: dict[str, dict[str, tuple[float, float]]] = {}
+) -> dict[str, dict[str, dict[str, float]]]:
+    """Return {agent: {metric: {mean, std, sem, ci95}}} across seeds."""
+    summary: dict[str, dict[str, dict[str, float]]] = {}
     for agent_name in agents:
         seeds_data = results[agent_name]
         rewards = [d["test"]["mean_reward"] for d in seeds_data.values()]
@@ -337,22 +374,10 @@ def _aggregate(
         success = [d["test"]["success_rate"] for d in seeds_data.values()]
         train_time = [d["train"]["training_time"] for d in seeds_data.values()]
         summary[agent_name] = {
-            "mean_reward": (
-                float(np.mean(rewards)),
-                float(np.std(rewards)),
-            ),
-            "mean_steps": (
-                float(np.mean(steps)),
-                float(np.std(steps)),
-            ),
-            "success_rate": (
-                float(np.mean(success)),
-                float(np.std(success)),
-            ),
-            "training_time": (
-                float(np.mean(train_time)),
-                float(np.std(train_time)),
-            ),
+            "mean_reward": _stats(rewards),
+            "mean_steps": _stats(steps),
+            "success_rate": _stats(success),
+            "training_time": _stats(train_time),
         }
     return summary
 
@@ -361,7 +386,7 @@ def _aggregate(
 
 
 def _print_table(
-    summary: dict[str, dict[str, tuple[float, float]]],
+    summary: dict[str, dict[str, dict[str, float]]],
     agents: list[str],
 ) -> None:
     header = (
@@ -371,19 +396,18 @@ def _print_table(
     sep = "─" * len(header)
     print(f"\n{sep}")
     print(header)
+    print(f"{'':<14} {'(± CI95 across seeds)':>14}")
     print(sep)
     for agent_name in agents:
         s = summary[agent_name]
-        rw_m, rw_s = s["mean_reward"]
-        st_m, st_s = s["mean_steps"]
-        sr_m, sr_s = s["success_rate"]
-        tt_m, tt_s = s["training_time"]
         print(
             f"{agent_name:<14} "
-            f"{rw_m:>7.1f} ± {rw_s:<5.1f} "
-            f"{st_m:>7.1f} ± {st_s:<5.1f} "
-            f"{sr_m * 100:>6.1f}% ± {sr_s * 100:<4.1f} "
-            f"{tt_m:>7.1f}s ± {tt_s:<4.1f}"
+            f"{s['mean_reward']['mean']:>7.1f} ± {s['mean_reward']['ci95']:<5.1f} "
+            f"{s['mean_steps']['mean']:>7.1f} ± {s['mean_steps']['ci95']:<5.1f} "
+            f"{s['success_rate']['mean'] * 100:>6.1f}%"
+            f" ± {s['success_rate']['ci95'] * 100:<4.1f} "
+            f"{s['training_time']['mean']:>7.1f}s"
+            f" ± {s['training_time']['ci95']:<4.1f}"
         )
     print(sep)
 
@@ -393,7 +417,7 @@ def _print_table(
 
 def _save_json(
     results: dict[str, dict[int, dict]],
-    summary: dict[str, dict[str, tuple[float, float]]],
+    summary: dict[str, dict[str, dict[str, float]]],
     path: Path,
 ) -> None:
     # Convert int keys to str for JSON
@@ -401,30 +425,22 @@ def _save_json(
         "per_seed": {
             agent: {
                 str(seed): {
-                    "test": run["test"],
+                    "test": {
+                        k: v
+                        for k, v in run["test"].items()
+                        if k not in _TEST_ARRAY_KEYS
+                    },
                     "train": {
                         k: v
                         for k, v in run["train"].items()
-                        if k
-                        not in (
-                            "episode_rewards",
-                            "episode_steps",
-                            "episode_losses",
-                            "episode_epsilons",
-                        )
+                        if k not in _TRAIN_ARRAY_KEYS
                     },
                 }
                 for seed, run in seeds.items()
             }
             for agent, seeds in results.items()
         },
-        "summary": {
-            agent: {
-                metric: {"mean": vals[0], "std": vals[1]}
-                for metric, vals in metrics.items()
-            }
-            for agent, metrics in summary.items()
-        },
+        "summary": summary,
     }
     path.write_text(json.dumps(serializable, indent=2))
     print(f"\nResults saved to {path}")
@@ -446,6 +462,11 @@ def _save_timeseries(
                 "episode_steps": run["train"].get("episode_steps", []),
                 "episode_losses": run["train"].get("episode_losses", []),
                 "episode_epsilons": run["train"].get("episode_epsilons", []),
+                "episode_successes": run["train"].get("episode_successes", []),
+                "test_episode_rewards": run["test"].get("episode_rewards", []),
+                "test_episode_steps": run["test"].get("episode_steps", []),
+                "test_episode_successes": run["test"].get("episode_successes", []),
+                "test_initial_states": run["test"].get("initial_states", []),
             }
             for seed, run in seeds.items()
         }
@@ -460,7 +481,7 @@ def _save_timeseries(
 def _generate_plots(
     results: dict[str, dict[int, dict]],
     train_results: dict[str, dict[int, TrainResult]],
-    summary: dict[str, dict[str, tuple[float, float]]],
+    summary: dict[str, dict[str, dict[str, float]]],
     agents: list[str],
     seeds: list[int],
     plots_dir: Path,
@@ -477,13 +498,13 @@ def _generate_plots(
     plot_convergence_comparison(convergence_data, conv_path)
     print(f"Convergence plot saved to {conv_path}")
 
-    # 2. Bar chart comparison (with error bars)
+    # 2. Bar chart comparison (error bars = 95% CI across seeds)
     metrics_table: dict[str, dict[str, float]] = {}
     metrics_errors: dict[str, dict[str, float]] = {}
     for agent_name in agents:
         s = summary[agent_name]
-        metrics_table[agent_name] = {k: v[0] for k, v in s.items()}
-        metrics_errors[agent_name] = {k: v[1] for k, v in s.items()}
+        metrics_table[agent_name] = {k: v["mean"] for k, v in s.items()}
+        metrics_errors[agent_name] = {k: v["ci95"] for k, v in s.items()}
     plot_benchmark_comparison(
         metrics_table,
         plots_dir / "benchmark_comparison.png",
@@ -505,11 +526,13 @@ def _generate_plots(
         _plot_epsilon_comparison(epsilon_data, plots_dir / "benchmark_epsilon.png")
         print(f"Epsilon plot saved to {plots_dir / 'benchmark_epsilon.png'}")
 
-    # 4. Individual training progress plots (first seed only)
+    # 4. Individual training progress plots (all seeds overlaid)
     for agent_name in agents:
-        first_seed = seeds[0]
-        tr = train_results[agent_name][first_seed]
-        plot_training_progress(tr, agent_name, plots_dir / f"{agent_name}_training.png")
+        plot_training_progress_multiseed(
+            train_results[agent_name],
+            agent_name,
+            plots_dir / f"{agent_name}_training.png",
+        )
 
 
 def _plot_epsilon_comparison(
@@ -520,12 +543,7 @@ def _plot_epsilon_comparison(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    COLORS = {
-        "random": "#999999",
-        "sarsa": "#e67e22",
-        "qlearning": "#2980b9",
-        "dqn": "#8e44ad",
-    }
+    from taxi_driver.core.plotting import AGENT_COLORS as COLORS
 
     fig, ax = plt.subplots(figsize=(10, 5))
     for agent_name, runs in epsilon_data.items():
@@ -533,10 +551,10 @@ def _plot_epsilon_comparison(
         min_len = min(len(r) for r in runs)
         arr = np.array([r[:min_len] for r in runs])
         mean = arr.mean(axis=0)
-        std = arr.std(axis=0)
+        ribbon = ci95_ribbon(arr)
         episodes = np.arange(1, min_len + 1)
         ax.plot(episodes, mean, label=agent_name, color=color, linewidth=2)
-        ax.fill_between(episodes, mean - std, mean + std, alpha=0.15, color=color)
+        ax.fill_between(episodes, mean - ribbon, mean + ribbon, alpha=0.15, color=color)
 
     ax.set_xlabel("Episode")
     ax.set_ylabel("Epsilon")
@@ -594,6 +612,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Override run id (default: {YYYY-MM-DD_HH-MM-SS}_{git_short_sha})",
     )
     parser.add_argument(
+        "--eval-mode",
+        choices=EVAL_MODES,
+        default=DEFAULT_EVAL_MODE,
+        help=(
+            "'sampled' evaluates on --test-episodes random start states; "
+            "'exhaustive' evaluates once from each of the 300 valid Taxi-v3 "
+            "start states (ignores --test-episodes)"
+        ),
+    )
+    parser.add_argument(
         "--hp-json",
         default=None,
         help=(
@@ -634,6 +662,7 @@ def main(argv: list[str] | None = None) -> None:
         output_dir=args.output_dir,
         run_name=args.run_name,
         hyperparam_overrides=_parse_hp_json(args.hp_json),
+        eval_mode=args.eval_mode,
     )
 
 
