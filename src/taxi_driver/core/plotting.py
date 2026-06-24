@@ -7,11 +7,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from taxi_driver.core.metrics import TrainResult
+from taxi_driver.core.stats import ci95_ribbon
 
 matplotlib.use("Agg")
 
 AGENT_COLORS: dict[str, str] = {
     "random": "#999999",
+    "montecarlo": "#27ae60",
     "sarsa": "#e67e22",
     "qlearning": "#2980b9",
     "dqn": "#8e44ad",
@@ -39,15 +41,28 @@ def _plot_reward(ax: plt.Axes, rewards: list[float]) -> None:
     ax.grid(True, alpha=0.3)
 
 
-def _plot_loss(ax: plt.Axes, losses: list[float]) -> None:
-    episodes = range(1, len(losses) + 1)
-    window = min(100, len(losses))
-    rolling_avg = np.convolve(losses, np.ones(window) / window, mode="valid")
+def _nan_rolling_mean(values: np.ndarray, window: int) -> np.ndarray:
+    """Rolling mean that ignores NaN entries (mode='valid' alignment)."""
+    kernel = np.ones(window)
+    finite = np.isfinite(values).astype(float)
+    total = np.convolve(np.nan_to_num(values), kernel, mode="valid")
+    count = np.convolve(finite, kernel, mode="valid")
+    with np.errstate(invalid="ignore"):
+        return np.where(count > 0, total / count, np.nan)
 
-    ax.plot(episodes, losses, alpha=0.3, label="Episode loss", color="indianred")
+
+def _plot_loss(ax: plt.Axes, losses: list[float | None]) -> None:
+    # None entries mark episodes with no optimizer step (e.g. before the DQN
+    # replay buffer fills); they become NaN and are excluded from the average.
+    arr = np.array([np.nan if v is None else v for v in losses], dtype=float)
+    episodes = range(1, len(arr) + 1)
+    window = min(100, len(arr))
+    rolling_avg = _nan_rolling_mean(arr, window)
+
+    ax.plot(episodes, arr, alpha=0.3, label="Episode loss", color="indianred")
     if len(rolling_avg) > 0:
         ax.plot(
-            range(window, len(losses) + 1),
+            range(window, len(arr) + 1),
             rolling_avg,
             label=f"Rolling avg ({window} ep)",
             color="darkred",
@@ -96,6 +111,106 @@ def plot_training_progress(
         _plot_epsilon(axes[2], train_result.episode_epsilons)
     elif n_panels == 2:
         _plot_epsilon(axes[1], train_result.episode_epsilons)
+
+    fig.suptitle(f"Training Progress: {agent_name}", fontsize=14, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
+
+
+def plot_training_progress_multiseed(
+    train_results: dict[int, TrainResult],
+    agent_name: str,
+    output_path: Path,
+    window: int = 100,
+) -> None:
+    """Training progress with ALL seeds overlaid, not just the first one.
+
+    Rewards: one thin rolling-average curve per seed plus the bold mean with a
+    CI95 ribbon. Loss (when present, NaN-aware) and epsilon show the mean.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    results = list(train_results.values())
+    seeds = list(train_results.keys())
+    color = AGENT_COLORS.get(agent_name, "steelblue")
+
+    has_losses = any(v is not None for r in results for v in r.episode_losses)
+    has_epsilons = any(len(r.episode_epsilons) > 0 for r in results)
+    n_panels = 1 + int(has_losses) + int(has_epsilons)
+
+    fig, axes = plt.subplots(n_panels, 1, figsize=(10, 5 * n_panels))
+    if n_panels == 1:
+        axes = [axes]
+
+    # ── rewards: per-seed rolling curves + mean ± CI95 ──────────────────
+    ax = axes[0]
+    rolling_runs = []
+    for seed, r in zip(seeds, results):
+        w = min(window, len(r.episode_rewards))
+        ravg = np.convolve(r.episode_rewards, np.ones(w) / w, mode="valid")
+        rolling_runs.append(ravg)
+        ax.plot(
+            range(w, len(r.episode_rewards) + 1),
+            ravg,
+            alpha=0.35,
+            linewidth=1,
+            color=color,
+            label=f"seed {seed}" if len(seeds) <= 6 else None,
+        )
+    min_len = min(len(r) for r in rolling_runs)
+    arr = np.array([r[:min_len] for r in rolling_runs])
+    mean = arr.mean(axis=0)
+    episodes = np.arange(window, window + min_len)
+    ax.plot(episodes, mean, color=color, linewidth=2.5, label="mean")
+    if arr.shape[0] > 1:
+        ribbon = ci95_ribbon(arr)
+        ax.fill_between(
+            episodes,
+            mean - ribbon,
+            mean + ribbon,
+            alpha=0.2,
+            color=color,
+            label="CI95",
+        )
+    ax.set_xlabel("Episode")
+    ax.set_ylabel(f"Reward (rolling avg {window} ep)")
+    ax.set_title(f"Reward — {len(seeds)} seeds")
+    ax.legend(fontsize=8)
+    ax.grid(True, alpha=0.3)
+
+    panel = 1
+    if has_losses:
+        ax = axes[panel]
+        panel += 1
+        loss_runs = [
+            np.array(
+                [np.nan if v is None else v for v in r.episode_losses], dtype=float
+            )
+            for r in results
+        ]
+        min_len = min(len(losses) for losses in loss_runs)
+        arr = np.array([losses[:min_len] for losses in loss_runs])
+        with np.errstate(invalid="ignore"):
+            mean_loss = np.nanmean(arr, axis=0)
+        w = min(window, min_len)
+        smoothed = _nan_rolling_mean(mean_loss, w)
+        ax.plot(range(w, min_len + 1), smoothed, color="darkred", linewidth=2)
+        ax.set_xlabel("Episode")
+        ax.set_ylabel("Loss (mean over seeds)")
+        ax.set_title("Loss")
+        ax.grid(True, alpha=0.3)
+
+    if has_epsilons:
+        ax = axes[panel]
+        eps_runs = [r.episode_epsilons for r in results if r.episode_epsilons]
+        min_len = min(len(e) for e in eps_runs)
+        mean_eps = np.array([e[:min_len] for e in eps_runs]).mean(axis=0)
+        ax.plot(range(1, min_len + 1), mean_eps, color="green", linewidth=2)
+        ax.set_xlabel("Episode")
+        ax.set_ylabel("Epsilon")
+        ax.set_title("Epsilon Decay")
+        ax.grid(True, alpha=0.3)
 
     fig.suptitle(f"Training Progress: {agent_name}", fontsize=14, fontweight="bold")
     fig.tight_layout()
@@ -159,6 +274,64 @@ def plot_benchmark_comparison(
     plt.close(fig)
 
 
+def plot_sweep_kpis(
+    agent_name: str,
+    param_name: str,
+    values: list,
+    stats_per_kpi: dict[str, list[tuple[float, float]]],
+    output_path: Path,
+) -> None:
+    """Plot test KPIs against the swept hyperparameter values.
+
+    *stats_per_kpi* maps KPI name → [(mean, ci95_half_width), ...] aligned
+    with *values*. Error bars show the 95% CI across seeds.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    kpi_labels = {
+        "mean_reward": "Mean Reward",
+        "success_rate": "Success Rate (%)",
+        "mean_steps": "Mean Steps",
+    }
+    kpis = [k for k in kpi_labels if k in stats_per_kpi]
+
+    fig, axes = plt.subplots(1, len(kpis), figsize=(5.5 * len(kpis), 4.5))
+    if len(kpis) == 1:
+        axes = [axes]
+
+    for ax, kpi in zip(axes, kpis):
+        means = [m for m, _ in stats_per_kpi[kpi]]
+        errs = [e for _, e in stats_per_kpi[kpi]]
+        if kpi == "success_rate":
+            means = [m * 100 for m in means]
+            errs = [e * 100 for e in errs]
+        ax.errorbar(
+            values,
+            means,
+            yerr=errs,
+            marker="o",
+            capsize=4,
+            linewidth=2,
+            color=AGENT_COLORS.get(agent_name, "steelblue"),
+        )
+        ax.set_xlabel(param_name)
+        ax.set_ylabel(kpi_labels[kpi])
+        ax.set_title(kpi_labels[kpi])
+        span = max(values) / min(values) if min(values) > 0 else 1
+        if span >= 20:  # log-ish grids (e.g. lr=1e-4..1e-1) read better in log
+            ax.set_xscale("log")
+        ax.grid(True, alpha=0.3)
+
+    fig.suptitle(
+        f"{agent_name}: test KPIs vs {param_name} (error bars = 95% CI)",
+        fontsize=13,
+        fontweight="bold",
+    )
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
+
+
 def plot_convergence_comparison(
     convergence_data: dict[str, list[list[float]]],
     output_path: Path,
@@ -167,7 +340,7 @@ def plot_convergence_comparison(
     """Plot rolling-average reward curves for multiple agents.
 
     *convergence_data* maps agent name → list of per-seed episode reward lists.
-    When multiple seeds are provided, the mean is plotted with a ±1σ ribbon.
+    When multiple seeds are provided, the mean is plotted with a CI95 ribbon.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -191,12 +364,14 @@ def plot_convergence_comparison(
 
         ax.plot(episodes, mean, label=agent_name, color=color, linewidth=2)
         if arr.shape[0] > 1:
-            std = arr.std(axis=0)
-            ax.fill_between(episodes, mean - std, mean + std, alpha=0.15, color=color)
+            ribbon = ci95_ribbon(arr)
+            ax.fill_between(
+                episodes, mean - ribbon, mean + ribbon, alpha=0.15, color=color
+            )
 
     ax.set_xlabel("Episode")
     ax.set_ylabel("Reward (rolling avg)")
-    ax.set_title("Convergence Comparison")
+    ax.set_title("Convergence Comparison (ribbon = CI95 across seeds)")
     ax.legend()
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
