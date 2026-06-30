@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -12,6 +13,7 @@ from taxi_driver.dashboard import data as D
 from taxi_driver.dashboard.charts import (
     convergence_chart,
     epsilon_chart,
+    exhaustive_success_heatmap,
     kpi_bar_chart,
     loss_chart,
 )
@@ -71,14 +73,24 @@ with meta_col:
 with hp_col:
     st.markdown("#### Effective hyperparameters")
     hp_used = manifest.get("hyperparams_used") or {}
-    if not hp_used:
+    hp_agents = [a for a, hps in hp_used.items() if hps]
+    if not hp_agents:
         st.caption("—")
-    for agent, hps in hp_used.items():
-        if not hps:
-            continue
-        st.markdown(f"**{agent}**")
+    else:
+        # One dynamic matrix: rows = hyperparameter, columns = agent. Keys are
+        # unioned across agents in first-seen order so columns stay aligned and
+        # "—" marks params an agent doesn't use.
+        keys: list[str] = []
+        for agent in hp_agents:
+            for k in hp_used[agent]:
+                if k not in keys:
+                    keys.append(k)
+        rows = [
+            {"hyperparameter": k, **{a: hp_used[a].get(k, "—") for a in hp_agents}}
+            for k in keys
+        ]
         st.dataframe(
-            pd.DataFrame([(k, v) for k, v in hps.items()], columns=["key", "value"]),
+            pd.DataFrame(rows),
             hide_index=True,
             use_container_width=True,
         )
@@ -225,6 +237,61 @@ if timeseries is not None:
         "Rolling mean reaching 95% of the last-decile mean. Non-learning agents "
         "(random) typically don't reach the threshold."
     )
+
+# ── Exhaustive evaluation map ───────────────────────────────────────────────
+if timeseries is not None and manifest.get("eval_mode") == "exhaustive":
+    st.markdown("### Exhaustive evaluation — all 300 start states")
+    ex_agent = st.selectbox("Agent", agents, key="exhaustive_agent")
+    state_rows = D.exhaustive_state_table(timeseries.get(ex_agent, {}))
+    if not state_rows:
+        st.info("No per-state test arrays found for this agent.")
+    else:
+        sdf = pd.DataFrame(state_rows)
+        n_states = len(sdf)
+        n_solved = int((sdf["success_rate"] == 1.0).sum())
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Coverage", f"{n_states}/300 states")
+        m2.metric("Solved on every seed", f"{n_solved}/{n_states}")
+        m3.metric("Mean steps", f"{sdf['mean_steps'].mean():.1f}")
+
+        grid = np.full((5, 5), np.nan)
+        for (row, col), group in sdf.groupby(["row", "col"]):
+            grid[int(row), int(col)] = group["success_rate"].mean()
+        st.plotly_chart(
+            exhaustive_success_heatmap(
+                grid,
+                title=(
+                    f"{ex_agent}: success rate by taxi start position "
+                    "(averaged over passenger/destination and seeds)"
+                ),
+            ),
+            use_container_width=True,
+        )
+
+        failed = sdf[sdf["success_rate"] < 1.0].sort_values("success_rate")
+        if failed.empty:
+            st.success("All 300 start states solved on every seed.")
+        else:
+            st.markdown(f"**{len(failed)} start state(s) with failures:**")
+            st.dataframe(
+                failed[
+                    [
+                        "state",
+                        "row",
+                        "col",
+                        "passenger",
+                        "destination",
+                        "success_rate",
+                        "mean_steps",
+                    ]
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+            st.caption(
+                "Replay a failure: use *Play live* below with the matching "
+                "agent model — the episode seed controls the start state."
+            )
 
 # ── Per-seed table ──────────────────────────────────────────────────────────
 with st.expander("Per-seed breakdown"):

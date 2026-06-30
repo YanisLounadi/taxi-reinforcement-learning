@@ -185,3 +185,47 @@ def test_sample_efficiency_flat_negative():
 
 def test_sample_efficiency_empty():
     assert D.sample_efficiency([]) is None
+
+
+def test_exhaustive_state_table_aggregates_across_seeds():
+    from taxi_driver.dashboard.data import exhaustive_state_table
+
+    # State 2: row 0, col 0, passenger R (0), dest Y (2)
+    agent_ts = {
+        "42": {
+            "test_initial_states": [2, 6],
+            "test_episode_successes": [True, False],
+            "test_episode_steps": [10, 200],
+        },
+        "123": {
+            "test_initial_states": [2, 6],
+            "test_episode_successes": [True, True],
+            "test_episode_steps": [12, 14],
+        },
+    }
+    rows = exhaustive_state_table(agent_ts)
+    assert len(rows) == 2
+    first = rows[0]
+    assert first["state"] == 2
+    assert (first["row"], first["col"]) == (0, 0)
+    assert first["passenger"] == "R"
+    assert first["destination"] == "Y"
+    assert first["success_rate"] == 1.0
+    assert first["mean_steps"] == 11.0
+    second = rows[1]
+    assert second["state"] == 6
+    assert second["success_rate"] == 0.5
+
+
+def test_exhaustive_state_table_empty_for_sampled_runs():
+    from taxi_driver.dashboard.data import exhaustive_state_table
+
+    agent_ts = {
+        "42": {
+            "test_initial_states": [None, None],
+            "test_episode_successes": [True, False],
+            "test_episode_steps": [10, 200],
+        }
+    }
+    assert exhaustive_state_table(agent_ts) == []
+    assert exhaustive_state_table({}) == []
