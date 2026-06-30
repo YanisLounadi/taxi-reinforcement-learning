@@ -24,8 +24,14 @@ st.title("Launch a new benchmark run")
 
 
 # Map each HP key to how it is rendered / parsed (int vs float vs int-list).
-INT_KEYS = {"batch_size", "replay_buffer_size", "target_update_freq"}
+INT_KEYS = {
+    "batch_size",
+    "replay_buffer_size",
+    "target_update_freq",
+    "target_update_freq_steps",
+}
 INT_LIST_KEYS = {"hidden_sizes"}
+BOOL_KEYS = {"double_dqn"}
 
 
 def _format_default(key: str, value) -> str:
@@ -37,6 +43,13 @@ def _format_default(key: str, value) -> str:
 def _parse_hp(key: str, raw: str):
     if key in INT_LIST_KEYS:
         return [int(x) for x in raw.split()]
+    if key in BOOL_KEYS:
+        lowered = raw.lower()
+        if lowered in ("true", "1", "yes"):
+            return True
+        if lowered in ("false", "0", "no"):
+            return False
+        raise ValueError(f"expected a boolean, got {raw!r}")
     if key in INT_KEYS:
         return int(raw)
     return float(raw)
@@ -55,10 +68,13 @@ with st.form("launch_form"):
             "Seeds (comma-separated)",
             value=",".join(str(s) for s in DEFAULT_SEEDS),
             help=(
-                "A seed fixes the RNGs (numpy, torch, env). Running the same "
-                "config across several seeds yields mean ± σ and exposes "
-                "variance. 3 = quick iteration, 5 = project default, 10+ = "
-                "publication-grade."
+                "A seed fixes every RNG involved in training: the env's "
+                "initial-state stream, its action space (random agent), the "
+                "agents' numpy generators and torch. Evaluation re-seeds the "
+                "env with seed + 10000 so test start states never depend on "
+                "training length. Running the same config across several "
+                "seeds yields mean ± CI95. 3 = quick iteration, 5 = project "
+                "default, 10+ = publication-grade."
             ),
         )
         run_name = st.text_input("Run name (optional)", value="")

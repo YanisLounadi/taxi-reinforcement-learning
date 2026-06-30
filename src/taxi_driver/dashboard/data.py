@@ -14,6 +14,7 @@ DEFAULT_OUTPUT_DIR = Path("benchmark_output")
 
 AGENT_COLORS = {
     "random": "#999999",
+    "montecarlo": "#27ae60",
     "sarsa": "#e67e22",
     "qlearning": "#2980b9",
     "dqn": "#8e44ad",
@@ -69,6 +70,58 @@ def load_timeseries(run_id: str, base: Path | None = None) -> dict | None:
     return json.loads(path.read_text())
 
 
+def load_sweep(run_id: str, base: Path | None = None) -> dict | None:
+    """Load sweep.json for a hyperparameter-sweep run. None if absent."""
+    base = base or output_dir()
+    path = base / "runs" / run_id / "sweep.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+
+DEPOT_NAMES = ["R", "G", "Y", "B", "in taxi"]
+
+
+def exhaustive_state_table(agent_timeseries: dict[str, dict]) -> list[dict]:
+    """Aggregate exhaustive-eval results per initial state, across seeds.
+
+    *agent_timeseries* is timeseries[agent] ({seed: arrays}). Returns one row
+    per initial state with decoded coordinates, success rate over seeds and
+    mean steps — empty list when the run has no exhaustive test arrays.
+    """
+    from taxi_driver.env.wrapper import decode_state
+
+    per_state: dict[int, dict[str, list]] = {}
+    for arrays in agent_timeseries.values():
+        states = arrays.get("test_initial_states") or []
+        successes = arrays.get("test_episode_successes") or []
+        steps = arrays.get("test_episode_steps") or []
+        for state, success, n_steps in zip(states, successes, steps):
+            if state is None:
+                return []  # sampled-mode run: states were not controlled
+            entry = per_state.setdefault(state, {"successes": [], "steps": []})
+            entry["successes"].append(bool(success))
+            entry["steps"].append(n_steps)
+
+    rows = []
+    for state in sorted(per_state):
+        entry = per_state[state]
+        row, col, pass_loc, dest = decode_state(state)
+        rows.append(
+            {
+                "state": state,
+                "row": row,
+                "col": col,
+                "passenger": DEPOT_NAMES[pass_loc],
+                "destination": DEPOT_NAMES[dest],
+                "success_rate": sum(entry["successes"]) / len(entry["successes"]),
+                "mean_steps": sum(entry["steps"]) / len(entry["steps"]),
+                "n_seeds": len(entry["successes"]),
+            }
+        )
+    return rows
+
+
 @lru_cache(maxsize=8)
 def agent_defaults(agent_name: str) -> dict:
     """Return the effective hyperparameters of a freshly-instantiated agent.
@@ -80,13 +133,13 @@ def agent_defaults(agent_name: str) -> dict:
     import taxi_driver.agents  # noqa: F401 — populate registry
     from taxi_driver.agents.base import BaseAgent
     from taxi_driver.core.config import AgentConfig
-    from taxi_driver.core.defaults import snapshot_hyperparams
+    from taxi_driver.core.defaults import DEFAULT_SEED, snapshot_hyperparams
     from taxi_driver.env.wrapper import create_env
 
-    env = create_env(seed=0)
+    env = create_env(seed=DEFAULT_SEED)
     try:
         agent_cls = BaseAgent.get_agent_class(agent_name)
-        agent = agent_cls(env, AgentConfig(seed=0))
+        agent = agent_cls(env, AgentConfig(seed=DEFAULT_SEED))
         return snapshot_hyperparams(agent)
     finally:
         env.close()

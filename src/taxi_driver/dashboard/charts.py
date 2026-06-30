@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 import plotly.graph_objects as go
 
+from taxi_driver.core.stats import ci95_ribbon
 from taxi_driver.dashboard.data import AGENT_COLORS
 
 LAYOUT_BASE = dict(
@@ -36,11 +37,23 @@ def _smooth(y: np.ndarray, window: int) -> np.ndarray:
     return np.convolve(y, kernel, mode="same")
 
 
+def _nan_smooth(y: np.ndarray, window: int) -> np.ndarray:
+    """Like _smooth but ignores NaN entries (e.g. episodes with no DQN update)."""
+    if window <= 1 or len(y) < window:
+        return y
+    kernel = np.ones(window)
+    finite = np.isfinite(y).astype(float)
+    total = np.convolve(np.nan_to_num(y), kernel, mode="same")
+    count = np.convolve(finite, kernel, mode="same")
+    with np.errstate(invalid="ignore"):
+        return np.where(count > 0, total / count, np.nan)
+
+
 def convergence_chart(
     per_agent_seeds: dict[str, list[list[float]]],
     *,
     smoothing: int = 50,
-    title: str = "Reward per episode (mean ± σ over seeds)",
+    title: str = "Reward per episode (mean ± CI95 over seeds)",
 ) -> go.Figure:
     fig = go.Figure()
     for agent, runs in per_agent_seeds.items():
@@ -49,7 +62,7 @@ def convergence_chart(
         min_len = min(len(r) for r in runs)
         arr = np.array([r[:min_len] for r in runs], dtype=float)
         mean = arr.mean(axis=0)
-        std = arr.std(axis=0)
+        std = ci95_ribbon(arr)
         mean_s = _smooth(mean, smoothing)
         std_s = _smooth(std, smoothing)
         episodes = np.arange(1, min_len + 1)
@@ -143,6 +156,15 @@ def overlay_convergence_chart(
 
 
 def epsilon_chart(per_agent_seeds: dict[str, list[list[float]]]) -> go.Figure:
+    # Agents sharing identical epsilon hyperparameters produce identical decay
+    # curves that overlap pixel-for-pixel; distinct dash patterns keep every
+    # agent visible instead of the last-drawn trace hiding the others.
+    agent_dash = {
+        "random": "dot",
+        "sarsa": "dash",
+        "qlearning": "solid",
+        "dqn": "longdash",
+    }
     fig = go.Figure()
     for agent, runs in per_agent_seeds.items():
         runs = [r for r in runs if r]
@@ -158,7 +180,11 @@ def epsilon_chart(per_agent_seeds: dict[str, list[list[float]]]) -> go.Figure:
                 y=mean,
                 mode="lines",
                 name=agent,
-                line=dict(color=_color(agent), width=2),
+                line=dict(
+                    color=_color(agent),
+                    width=2,
+                    dash=agent_dash.get(agent, "solid"),
+                ),
             )
         )
     fig.update_layout(
@@ -177,8 +203,13 @@ def loss_chart(per_agent_seeds: dict[str, list[list[float]]]) -> go.Figure:
         if not runs:
             continue
         min_len = min(len(r) for r in runs)
-        arr = np.array([r[:min_len] for r in runs], dtype=float)
-        mean = _smooth(arr.mean(axis=0), 50)
+        # None entries (episodes without an optimizer step) become NaN.
+        arr = np.array(
+            [[np.nan if v is None else v for v in r[:min_len]] for r in runs],
+            dtype=float,
+        )
+        with np.errstate(invalid="ignore"):
+            mean = _nan_smooth(np.nanmean(arr, axis=0), 50)
         episodes = np.arange(1, min_len + 1)
         fig.add_trace(
             go.Scatter(
@@ -194,6 +225,97 @@ def loss_chart(per_agent_seeds: dict[str, list[list[float]]]) -> go.Figure:
         yaxis_title="Loss",
         title="Training loss (smoothed)",
         yaxis_type="log",
+        **LAYOUT_BASE,
+    )
+    return fig
+
+
+def exhaustive_success_heatmap(
+    grid: np.ndarray, *, title: str = "Success rate by taxi start position"
+) -> go.Figure:
+    """5x5 heatmap of per-taxi-position success rate (0..1), grid[row][col]."""
+    fig = go.Figure(
+        go.Heatmap(
+            z=grid,
+            x=[f"col {c}" for c in range(grid.shape[1])],
+            y=[f"row {r}" for r in range(grid.shape[0])],
+            zmin=0.0,
+            zmax=1.0,
+            colorscale="RdYlGn",
+            text=[[f"{v * 100:.0f}%" for v in row] for row in grid],
+            texttemplate="%{text}",
+            colorbar=dict(tickformat=".0%"),
+        )
+    )
+    fig.update_yaxes(autorange="reversed")  # row 0 at the top, like the env
+    fig.update_layout(title=title, **LAYOUT_BASE)
+    return fig
+
+
+_SWEEP_PALETTE = [
+    "#2980b9", "#e67e22", "#27ae60", "#8e44ad", "#c0392b",
+    "#16a085", "#f39c12", "#7f8c8d", "#d35400", "#2c3e50",
+]  # fmt: skip
+
+
+def sweep_convergence_chart(
+    per_config_seeds: dict[str, list[list[float]]],
+    *,
+    smoothing: int = 50,
+) -> go.Figure:
+    """Convergence overlay for sweep configs (one color per config)."""
+    fig = go.Figure()
+    for i, (label, runs) in enumerate(per_config_seeds.items()):
+        runs = [r for r in runs if r]
+        if not runs:
+            continue
+        min_len = min(len(r) for r in runs)
+        arr = np.array([r[:min_len] for r in runs], dtype=float)
+        mean_s = _smooth(arr.mean(axis=0), smoothing)
+        fig.add_trace(
+            go.Scatter(
+                x=np.arange(1, min_len + 1),
+                y=mean_s,
+                mode="lines",
+                name=label,
+                line=dict(color=_SWEEP_PALETTE[i % len(_SWEEP_PALETTE)], width=2),
+            )
+        )
+    fig.update_layout(
+        xaxis_title="Episode",
+        yaxis_title="Reward (smoothed mean over seeds)",
+        title="Convergence by config",
+        **LAYOUT_BASE,
+    )
+    return fig
+
+
+def sweep_kpi_chart(
+    values: list,
+    stats_list: list[dict],
+    *,
+    param_name: str,
+    kpi_label: str,
+    as_percent: bool = False,
+) -> go.Figure:
+    """KPI vs swept-parameter values with CI95 error bars."""
+    means = [s["mean"] * (100 if as_percent else 1) for s in stats_list]
+    errs = [s["ci95"] * (100 if as_percent else 1) for s in stats_list]
+    fig = go.Figure(
+        go.Scatter(
+            x=values,
+            y=means,
+            error_y=dict(type="data", array=errs, visible=True),
+            mode="lines+markers",
+            line=dict(color="#2980b9", width=2),
+        )
+    )
+    span = max(values) / min(values) if min(values) > 0 else 1
+    fig.update_layout(
+        xaxis_title=param_name,
+        yaxis_title=kpi_label,
+        title=f"{kpi_label} vs {param_name} (error bars = CI95)",
+        xaxis_type="log" if span >= 20 else "linear",
         **LAYOUT_BASE,
     )
     return fig
