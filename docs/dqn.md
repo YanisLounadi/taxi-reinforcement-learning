@@ -8,6 +8,14 @@ Le DQN étend le Q-Learning en remplaçant la table Q par un **réseau de neuron
 
 Les méthodes tabulaires (SARSA, Q-Learning) nécessitent de stocker une entrée pour chaque état possible. Cela fonctionne bien pour Taxi-v3 (500 états), mais devient impossible pour des environnements avec des espaces d'états continus ou très grands (images, coordonnées continues, etc.). Le réseau de neurones permet de **généraliser** entre des états similaires.
 
+## Encodage de l'état
+
+L'état discret (0–499) n'est **pas** encodé en one-hot : il passe par une
+couche `nn.Embedding(500, 64)` qui apprend directement un vecteur dense de
+dimension 64 par état. C'est l'équivalent fonctionnel d'une couche linéaire
+appliquée à un one-hot, sans matérialiser le vecteur creux. Architecture
+complète : `Embedding(500, 64) → ReLU → Linear(64, 64) → ReLU → Linear(64, 6)`.
+
 ## Mécanismes clés
 
 ### Replay Buffer (mémoire de replay)
@@ -18,7 +26,7 @@ L'agent stocke ses expériences passées (état, action, récompense, état suiv
 
 ### Target Network (réseau cible)
 
-Un second réseau, copie périodique du réseau principal, est utilisé pour calculer les cibles de mise à jour. Sans ce mécanisme, le réseau essaierait d'atteindre des cibles qui bougent à chaque mise à jour, ce qui provoque des oscillations et de l'instabilité.
+Un second réseau, copie périodique du réseau principal, est utilisé pour calculer les cibles de mise à jour. Sans ce mécanisme, le réseau essaierait d'atteindre des cibles qui bougent à chaque mise à jour, ce qui provoque des oscillations et de l'instabilité. La synchronisation a lieu tous les `target_update_freq` **épisodes** (100 par défaut) ; l'hyperparamètre `target_update_freq_steps` permet de la faire en **pas d'environnement** à la place.
 
 ### Exploration epsilon-greedy
 
@@ -41,6 +49,15 @@ Les gradients sont bornés en norme avant chaque mise à jour des poids. Cela em
 ### Suivi de la loss
 
 La loss (erreur entre les valeurs Q prédites et les cibles) est suivie épisode par épisode. Sa décroissance indique que le réseau apprend effectivement à prédire les récompenses futures. Une loss qui remonte ou oscille fortement peut signaler un problème d'hyperparamètres.
+
+### Leviers d'étude : Double DQN et cadence du target net
+
+Deux hyperparamètres servent à l'étude de la variance (voir
+`docs/dqn_variance.md`) : `double_dqn` (sélection de l'action suivante par le
+réseau principal, évaluation par le réseau cible — supprime le biais de
+surestimation du max) et `target_update_freq_steps`. Les sweeps montrent que
+sur Taxi-v3 **aucun des deux n'améliore** la configuration par défaut ; ils
+sont conservés pour reproduire l'étude.
 
 ## Performances sur Taxi-v3
 
