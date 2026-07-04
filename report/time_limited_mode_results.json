@@ -1,0 +1,38 @@
+{
+    "Brute Force": {
+        "avg_steps": 196.93,
+        "avg_reward": -776.14,
+        "execution_time": 0.13186192512512207,
+        "num_episodes": 100,
+        "steps_stats": {
+            "mean": 196.93,
+            "std": 16.603767644724496,
+            "min": 71,
+            "max": 200
+        },
+        "rewards_stats": {
+            "mean": -776.14,
+            "std": 89.64798045689597,
+            "min": -920.0,
+            "max": -266.0
+        }
+    },
+    "Q-Learning (20.0s)": {
+        "avg_steps": 13.14,
+        "avg_reward": 7.86,
+        "execution_time": 0.008418083190917969,
+        "num_episodes": 100,
+        "steps_stats": {
+            "mean": 13.14,
+            "std": 2.6609021026711974,
+            "min": 6,
+            "max": 18
+        },
+        "rewards_stats": {
+            "mean": 7.86,
+            "std": 2.660902102671198,
+            "min": 3.0,
+            "max": 15.0
+        }
+    }
+}

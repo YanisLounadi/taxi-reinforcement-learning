@@ -1,0 +1,74 @@
+{
+    "Brute Force": {
+        "avg_steps": 196.66,
+        "avg_reward": -766.3,
+        "execution_time": 0.13294386863708496,
+        "num_episodes": 100,
+        "steps_stats": {
+            "mean": 196.66,
+            "std": 17.547204905625282,
+            "min": 80,
+            "max": 200
+        },
+        "rewards_stats": {
+            "mean": -766.3,
+            "std": 95.67429121765157,
+            "min": -893.0,
+            "max": -275.0
+        }
+    },
+    "Q-Learning (Default)": {
+        "avg_steps": 13.04,
+        "avg_reward": 7.96,
+        "execution_time": 0.008086204528808594,
+        "num_episodes": 100,
+        "steps_stats": {
+            "mean": 13.04,
+            "std": 2.749254444390333,
+            "min": 7,
+            "max": 18
+        },
+        "rewards_stats": {
+            "mean": 7.96,
+            "std": 2.7492544443903335,
+            "min": 3.0,
+            "max": 14.0
+        }
+    },
+    "Q-Learning (Optimized)": {
+        "avg_steps": 13.29,
+        "avg_reward": 7.71,
+        "execution_time": 0.009058713912963867,
+        "num_episodes": 100,
+        "steps_stats": {
+            "mean": 13.29,
+            "std": 2.4911643863864144,
+            "min": 8,
+            "max": 18
+        },
+        "rewards_stats": {
+            "mean": 7.71,
+            "std": 2.4911643863864144,
+            "min": 3.0,
+            "max": 13.0
+        }
+    },
+    "SARSA": {
+        "avg_steps": 13.41,
+        "avg_reward": 7.59,
+        "execution_time": 0.008239984512329102,
+        "num_episodes": 100,
+        "steps_stats": {
+            "mean": 13.41,
+            "std": 2.9634270701334966,
+            "min": 6,
+            "max": 20
+        },
+        "rewards_stats": {
+            "mean": 7.59,
+            "std": 2.9634270701334966,
+            "min": 1.0,
+            "max": 15.0
+        }
+    }
+}

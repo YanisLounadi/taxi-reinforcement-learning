@@ -1,0 +1,138 @@
+{
+  "learning_rate": [
+    {
+      "learning_rate": 0.1,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 12.78,
+      "avg_reward_test": 8.22,
+      "train_time_s": 2.345911741256714,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6722
+    },
+    {
+      "learning_rate": 0.3,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 13.305,
+      "avg_reward_test": 7.695,
+      "train_time_s": 1.9914729595184326,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6903
+    },
+    {
+      "learning_rate": 0.5,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 13.015,
+      "avg_reward_test": 7.985,
+      "train_time_s": 1.9156391620635986,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6050
+    },
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 12.8,
+      "avg_reward_test": 8.2,
+      "train_time_s": 1.9367918968200684,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6588
+    },
+    {
+      "learning_rate": 0.9,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 12.945,
+      "avg_reward_test": 8.055,
+      "train_time_s": 1.9152040481567383,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6562
+    }
+  ],
+  "discount_factor": [
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.8,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 12.93,
+      "avg_reward_test": 8.07,
+      "train_time_s": 1.9230430126190186,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6858
+    },
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.9,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 12.955,
+      "avg_reward_test": 8.045,
+      "train_time_s": 1.9165740013122559,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6831
+    },
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 12.975,
+      "avg_reward_test": 8.025,
+      "train_time_s": 1.91678786277771,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6316
+    },
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.99,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 13.09,
+      "avg_reward_test": 7.91,
+      "train_time_s": 1.9196932315826416,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6805
+    }
+  ],
+  "epsilon_decay": [
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.99,
+      "avg_steps_test": 13.33,
+      "avg_reward_test": 7.67,
+      "train_time_s": 1.1285700798034668,
+      "final_epsilon": 0.01,
+      "episodes_to_95pct_convergence": 403
+    },
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.995,
+      "avg_steps_test": 13.72,
+      "avg_reward_test": 7.28,
+      "train_time_s": 1.1829841136932373,
+      "final_epsilon": 0.01,
+      "episodes_to_95pct_convergence": 652
+    },
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.9995,
+      "avg_steps_test": 13.01,
+      "avg_reward_test": 7.99,
+      "train_time_s": 1.9197230339050293,
+      "final_epsilon": 0.018297326303223154,
+      "episodes_to_95pct_convergence": 6178
+    },
+    {
+      "learning_rate": 0.7,
+      "discount_factor": 0.95,
+      "epsilon_decay": 0.9999,
+      "avg_steps_test": 12.685,
+      "avg_reward_test": 8.315,
+      "train_time_s": 5.007522821426392,
+      "final_epsilon": 0.4493109901199013,
+      "episodes_to_95pct_convergence": null
+    }
+  ]
+}
