@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Taxi Driver Lab</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Taxi Driver Lab</h1>
+        <p>TAXI-V3 BENCHMARK</p>
+      </div>
+      <div class="segmented" role="tablist" aria-label="Mode">
+        <button class="mode-button active" data-mode="compare" type="button">Comparatif</button>
+        <button class="mode-button" data-mode="custom" type="button">Utilisateur</button>
+        <button class="mode-button" data-mode="time_limited" type="button">Temps limite</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="control-panel" aria-label="Parametres">
+        <form id="benchmark-form">
+          <div class="field-grid">
+            <label>
+              Episodes train
+              <input id="training_episodes" type="number" min="0" max="1000000" value="5000" />
+            </label>
+            <label>
+              Episodes test
+              <input id="evaluation_episodes" type="number" min="1" max="10000" value="100" />
+            </label>
+            <label>
+              Max steps
+              <input id="max_steps" type="number" min="20" max="2000" value="200" />
+            </label>
+            <label>
+              Seed
+              <input id="seed" type="number" min="0" max="999999" value="7" />
+            </label>
+          </div>
+
+          <div class="rule"></div>
+
+          <label>
+            Algorithme
+            <select id="algorithm">
+              <option value="deep_q_learning">Deep Q-Learning</option>
+              <option value="q_learning">Q-Learning</option>
+              <option value="sarsa">SARSA</option>
+              <option value="random">Random Bruteforce</option>
+            </select>
+          </label>
+
+          <div class="field-grid">
+            <label>
+              Learning rate
+              <input id="learning_rate" type="number" min="0" max="1" step="0.001" value="0.015" />
+            </label>
+            <label>
+              Gamma
+              <input id="discount_factor" type="number" min="0" max="1" step="0.01" value="0.98" />
+            </label>
+            <label>
+              Epsilon
+              <input id="epsilon" type="number" min="0" max="1" step="0.01" value="1" />
+            </label>
+            <label>
+              Epsilon min
+              <input id="epsilon_min" type="number" min="0" max="1" step="0.01" value="0.02" />
+            </label>
+            <label>
+              Epsilon decay
+              <input id="epsilon_decay" type="number" min="0" max="1" step="0.001" value="0.997" />
+            </label>
+            <label>
+              Reward shaping
+              <input id="shaping_distance_weight" type="number" min="0" max="5" step="0.05" value="0.2" />
+            </label>
+          </div>
+
+          <div class="field-grid">
+            <label>
+              Hidden size
+              <input id="hidden_size" type="number" min="4" max="512" step="4" value="96" />
+            </label>
+            <label>
+              Batch size
+              <input id="batch_size" type="number" min="1" max="512" step="1" value="64" />
+            </label>
+            <label>
+              Replay capacity
+              <input id="replay_capacity" type="number" min="100" max="100000" step="100" value="20000" />
+            </label>
+            <label>
+              Target update
+              <input id="target_update_interval" type="number" min="1" max="10000" step="1" value="300" />
+            </label>
+            <label>
+              Warmup steps
+              <input id="warmup_steps" type="number" min="0" max="10000" step="10" value="300" />
+            </label>
+            <label>
+              Train every
+              <input id="train_every" type="number" min="1" max="100" step="1" value="4" />
+            </label>
+            <label>
+              Gradient clip
+              <input id="gradient_clip" type="number" min="0.1" max="100" step="0.1" value="4" />
+            </label>
+          </div>
+
+          <label class="time-field hidden">
+            Secondes
+            <input id="time_limit_seconds" type="number" min="1" max="120" step="1" value="5" />
+          </label>
+
+          <div class="actions">
+            <button id="run-button" class="primary" type="submit">Lancer</button>
+            <button id="reset-button" type="button">Reset</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="result-panel" aria-label="Resultats">
+        <div class="status-row">
+          <span id="status">Pret</span>
+          <span id="duration"></span>
+        </div>
+
+        <div id="metric-grid" class="metric-grid"></div>
+
+        <div class="chart-wrap">
+          <canvas id="comparison-chart" width="900" height="360" aria-label="Comparatif"></canvas>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>Algo</th>
+                <th>Train</th>
+                <th>Reward</th>
+                <th>Base reward</th>
+                <th>Steps</th>
+                <th>Success</th>
+                <th>Illegal</th>
+              </tr>
+            </thead>
+            <tbody id="result-body"></tbody>
+          </table>
+        </div>
+
+        <div class="episode-layout">
+          <div>
+            <h2>Episode</h2>
+            <div id="episode-meta" class="episode-meta"></div>
+          </div>
+          <pre id="episode-trace" class="episode-trace"></pre>
+        </div>
+      </section>
+    </main>
+
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+  </body>
+</html>
