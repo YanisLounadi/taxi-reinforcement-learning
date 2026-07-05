@@ -9,3 +9,4 @@ swimmer_output/
 .DS_Store
 *.tmp
 *.swp
+report/build/

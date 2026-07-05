@@ -1,0 +1,12 @@
+$ uv run taxi-driver benchmark --eval-mode exhaustive --run-name 2026-07-03_official_v2
+# 5 agents x 5 seeds x 10 000 episodes — evaluation exhaustive (300 etats initiaux)
+
+Agent             Mean Reward     Mean Steps   Success Rate   Training Time
+               (± CI95 across seeds)
+───────────────────────────────────────────────────────────────────────────
+random          -771.6 ± 7.2     196.5 ± 1.2      5.1% ± 1.2     15.1s ± 0.2
+montecarlo         5.6 ± 1.2      15.2 ± 1.1     99.5% ± 0.6      3.0s ± 0.1
+sarsa              7.9 ± 0.0      13.1 ± 0.0    100.0% ± 0.0     3.1s ± 0.0
+qlearning          7.9 ± 0.0      13.1 ± 0.0    100.0% ± 0.0     3.1s ± 0.0
+dqn                7.6 ± 0.5      13.3 ± 0.4     99.9% ± 0.2   100.3s ± 16.4
+───────────────────────────────────────────────────────────────────────────
