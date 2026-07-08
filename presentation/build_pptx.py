@@ -233,8 +233,8 @@ def cover(prs):
     tf = _tf(s, ML, Inches(4.35), Inches(11.0), Inches(0.7))
     line(
         tf,
-        "Monte Carlo, SARSA, Q-Learning, DQN sur Taxi-v3 : "
-        "un protocole, des mesures, des verdicts.",
+        "Une baseline random, Monte Carlo, SARSA, Q-Learning et DQN "
+        "sur Taxi-v3 : un protocole, des mesures, des verdicts.",
         size=15.5,
         color=GRAY,
         italic=True,
@@ -393,8 +393,8 @@ def build():
         (
             "Monte Carlo",
             [
-                "Attend la fin de l'épisode,",
-                "apprend sur le retour réel G.",
+                "Apprend en fin d'épisode,",
+                "sur le retour réel G.",
                 "Sans biais, forte variance.",
             ],
         ),
@@ -402,24 +402,24 @@ def build():
             "SARSA",
             [
                 "Apprend à chaque pas (TD),",
-                "cible = action réellement jouée.",
-                "On-policy, prudent.",
+                "cible = action jouée.",
+                "On-policy.",
             ],
         ),
         (
             "Q-Learning",
             [
                 "Même base tabulaire,",
-                "cible = meilleure action (max).",
-                "Off-policy, direct vers l'optimal.",
+                "cible = max des actions.",
+                "Off-policy.",
             ],
         ),
         (
             "DQN",
             [
-                "Q-table remplacée par un réseau",
-                "(Embedding 500 → 64, pas de one-hot).",
-                "Replay buffer + target network.",
+                "Réseau au lieu de la Q-table",
+                "(Embedding 500 → 64).",
+                "Replay buffer + target net.",
             ],
         ),
     ]
@@ -477,23 +477,21 @@ def build():
     tf = _tf(s, ML + Inches(0.3), y + Inches(0.25), colw - Inches(0.6), Inches(2.6))
     line(tf, "✕  Protocole naïf", size=16, color=GRAY, bold=True, first=True)
     for ln in [
-        "Succès = reward > 0 : une livraison lente compte comme un échec",
-        "Même seed pour l'entraînement et le test : les états de test "
-        "dépendent de la durée du train",
-        "Écart-type sur 5 seeds sans intervalle de confiance",
+        "Succès = reward > 0",
+        "Même seed pour le train et le test",
+        "Écart-type brut, sans intervalle de confiance",
     ]:
-        line(tf, ln, size=13, color=GRAY, sb=9, ls=1.2)
+        line(tf, ln, size=14, color=GRAY, sb=10, ls=1.2)
     cx = ML + colw + gap
     card(s, cx, y, colw, Inches(3.0), fill=TINT, border=BLUE)
     tf = _tf(s, cx + Inches(0.3), y + Inches(0.25), colw - Inches(0.6), Inches(2.6))
     line(tf, "✓  Le nôtre", size=16, color=BLUE, bold=True, first=True)
     for ln in [
-        "Succès = flag terminated de l'env (la vérité terrain)",
-        "Seed d'évaluation séparé (seed + 10000) : mêmes états de test "
-        "quelle que soit la config",
-        "Stats en IC95 (t de Student) + reproductibilité prouvée par tests automatisés",
+        "Succès = flag terminated (vérité terrain)",
+        "Seed d'évaluation séparé du seed d'entraînement",
+        "IC95 (t de Student) + reproductibilité prouvée par tests",
     ]:
-        line(tf, ln, size=13, color=INK, sb=9, ls=1.2)
+        line(tf, ln, size=14, color=INK, sb=10, ls=1.2)
     tf = _tf(s, ML, Inches(6.1), CW, Inches(0.6))
     line(
         tf,
@@ -521,8 +519,9 @@ def build():
     tf = _tf(s, ML, Inches(6.3), CW, Inches(0.7))
     line(
         tf,
-        "Le taux de succès devient exact, et chaque échec est "
-        "localisable : ici les 2 cases où le DQN échoue sur certains seeds.",
+        "300 départs agrégés sur les 25 cases du taxi (12 combinaisons "
+        "passager/destination par case). Les 2 cases encadrées : les seuls "
+        "échecs du DQN, sur certains seeds.",
         size=14,
         color=GRAY,
         italic=True,
@@ -547,7 +546,8 @@ def build():
             "Historique des runs : tout est versionné (seeds, sha git, config)",
             "Run officiel → courbes de convergence (ruban = IC95 sur 5 seeds)",
             "Play live : le Q-Learning livre en ~13 pas sous vos yeux",
-            "Heatmap exhaustive : 300/300 pour Q-Learning, 2 cases rouges pour le DQN",
+            "Heatmap exhaustive : 300/300 pour Q-Learning, 2 cases "
+            "encadrées en échec pour le DQN",
         ],
         "captures sur la slide précédente et la suivante",
     )
@@ -589,12 +589,12 @@ def build():
     s = blank(prs)
     eyebrow(s, "Hyperparamètres")
     headline(s, "Choisis par sweep, pas par intuition")
-    add_figure(s, "sweep_epsilon_decay_kpis.png", y=Inches(2.3), width=Inches(10.2))
-    tf = _tf(s, ML, Inches(5.45), CW, Inches(1.3))
+    add_figure(s, "sweep_epsdecay_convergence.png", y=Inches(2.25), width=Inches(9.8))
+    tf = _tf(s, ML, Inches(5.7), CW, Inches(1.2))
     line(
         tf,
-        "alpha (0,05 → 0,5) : aucun effet, l'env est déterministe. "
-        "epsilon_decay : LE paramètre dominant.",
+        "alpha : aucun effet (env déterministe). epsilon_decay : domine la "
+        "vitesse de convergence, pas la performance finale.",
         size=15,
         color=INK,
         bold=True,
@@ -603,10 +603,8 @@ def build():
     )
     line(
         tf,
-        "Piège : avec decay = 0,9999 la courbe d'entraînement ne "
-        "converge jamais (ε ≈ 0,37 après 10 000 épisodes)... et pourtant la "
-        "politique testée est optimale à 100 %. Sans séparer KPIs de train "
-        "et de test, on aurait rejeté une config parfaite.",
+        "Le piège : juger 0,9999 sur sa courbe d'entraînement l'aurait fait "
+        "rejeter. Sa politique de test est optimale à 100 %.",
         size=14,
         color=GRAY,
         ls=1.25,
@@ -615,26 +613,34 @@ def build():
     footer(s, nxt())
     notes(
         s,
-        "MICKAEL. Le piège du decay 0,9999 est le meilleur moment "
-        "storytelling de cette partie : le prof adore ce genre de "
-        "nuance. Chiffres : convergence 4 300 ép. (0,999) vs 7 800 "
-        "(0,9995).",
+        "MICKAEL. Bien préciser à l'oral : dominant SUR LA VITESSE en "
+        "train, les KPIs de test sont identiques (100 % partout). C'est "
+        "exactement pourquoi on sépare KPIs de train et de test. Chiffres : "
+        "convergence 4 300 ép. (0,999) vs 7 800 (0,9995) vs jamais "
+        "(0,9999, ε ≈ 0,37 en fin de budget).",
     )
 
-    # 9 : demo 2
+    # 9 : demo 2 (optionnelle)
     s = demo_divider(
         prs,
         2,
-        "La page Sweep du dashboard",
+        "La page Sweep du dashboard (optionnelle)",
         [
             "Sweep epsilon_decay : KPIs vs valeur du paramètre, barres IC95",
             "Table des configs : les trois atteignent 100 % au test",
             "Convergences superposées : le decay lent semble ne jamais converger",
         ],
-        "la figure de la slide précédente",
+        "la figure de la slide précédente suffit, passer directement à "
+        "la slide suivante",
     )
     nxt()
-    notes(s, "ARMAN pilote, MICKAEL commente. 90 secondes.")
+    notes(
+        s,
+        "ARMAN pilote, MICKAEL commente. 90 secondes MAXIMUM. Démo "
+        "sacrifiable : si le chrono dépasse 8 minutes à ce stade, on la "
+        "saute (la figure de la slide 8 porte déjà le message) et on "
+        "enchaîne sur l'enquête DQN.",
+    )
 
     # 10 : variance DQN, l'enquête
     s = blank(prs)
